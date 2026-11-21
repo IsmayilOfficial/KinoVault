@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   ChevronDown,
   Clock,
   Film,
@@ -40,6 +41,13 @@ interface NavbarProps {
   onSearchChange: (q: string) => void;
   onSwitchProfile: () => void;
   onOpenSupport: () => void;
+  onOpenAdminIssues?: () => void;
+  adminIssueCounts?: {
+    open: number;
+    inProgress: number;
+    resolved: number;
+    total: number;
+  };
   onSignOut: () => void;
 }
 
@@ -136,6 +144,8 @@ export function Navbar({
   onSearchChange,
   onSwitchProfile,
   onOpenSupport,
+  onOpenAdminIssues,
+  adminIssueCounts,
   onSignOut,
 }: NavbarProps) {
   const [scrolled, setScrolled] = useState(false);
@@ -405,6 +415,52 @@ export function Navbar({
             </button>
           )}
 
+          {isAdminProfile && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenMegaMenu(null);
+                setMenuOpen(false);
+                if (onOpenAdminIssues) {
+                  onOpenAdminIssues();
+                } else {
+                  onNavigate('admin');
+                }
+              }}
+              aria-label={
+                (adminIssueCounts?.open ?? 0) > 0
+                  ? `${adminIssueCounts!.open} new user-reported issue${adminIssueCounts!.open === 1 ? '' : 's'}. Open Admin Issues.`
+                  : 'User Issues & Feedback Inbox'
+              }
+              title={
+                (adminIssueCounts?.open ?? 0) > 0
+                  ? `${adminIssueCounts!.open} new open issue${adminIssueCounts!.open === 1 ? '' : 's'}${
+                      (adminIssueCounts?.inProgress ?? 0) > 0 ? ` · ${adminIssueCounts!.inProgress} in progress` : ''
+                    }`
+                  : (adminIssueCounts?.inProgress ?? 0) > 0
+                    ? `${adminIssueCounts!.inProgress} issue${adminIssueCounts!.inProgress === 1 ? '' : 's'} in progress`
+                    : 'No new user issues'
+              }
+              className={`relative p-2 rounded-lg transition-colors shrink-0 ${
+                (adminIssueCounts?.open ?? 0) > 0
+                  ? 'text-white bg-[#E50914]/15 hover:bg-[#E50914]/25 border border-[#E50914]/45'
+                  : 'text-[#D1D5DB] hover:text-white hover:bg-white/5 border border-transparent'
+              }`}
+            >
+              <Bell className="w-4 h-4" aria-hidden="true" />
+              {(adminIssueCounts?.open ?? 0) > 0 ? (
+                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E50914] text-white font-mono-code tabular-nums text-[10px] font-bold leading-none flex items-center justify-center ring-2 ring-[#08090B]">
+                  {adminIssueCounts!.open > 99 ? '99+' : adminIssueCounts!.open}
+                </span>
+              ) : (adminIssueCounts?.inProgress ?? 0) > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#08090B]"
+                />
+              ) : null}
+            </button>
+          )}
+
           <div className="relative" ref={menuRef}>
             <button
               type="button"
@@ -518,10 +574,17 @@ export function Navbar({
                       setMenuOpen(false);
                       onNavigate('admin');
                     }}
-                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-white hover:bg-white/5"
+                    className="w-full flex items-center justify-between gap-2 px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-white hover:bg-white/5"
                   >
-                    <Film className="w-3.5 h-3.5" />
-                    Admin Studio (Upload Video)
+                    <span className="inline-flex items-center gap-2.5">
+                      <Film className="w-3.5 h-3.5" />
+                      Admin Studio (Upload Video)
+                    </span>
+                    {(adminIssueCounts?.open ?? 0) > 0 && (
+                      <span className="font-mono-code tabular-nums text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E50914] text-white">
+                        {adminIssueCounts!.open}
+                      </span>
+                    )}
                   </button>
                 )}
 

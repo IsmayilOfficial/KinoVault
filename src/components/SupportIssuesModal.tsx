@@ -16,6 +16,7 @@ interface SupportIssuesModalProps {
   activeProfile: UserProfile;
   catalogItems: MediaItem[];
   preselectedMedia: MediaItem | null;
+  onIssueSubmitted?: () => void;
 }
 
 const CATEGORY_LABELS: Record<IssueCategory, string> = {
@@ -57,6 +58,7 @@ export function SupportIssuesModal({
   activeProfile,
   catalogItems,
   preselectedMedia,
+  onIssueSubmitted,
 }: SupportIssuesModalProps) {
   const [issues, setIssues] = useState<UserIssueItem[]>([]);
   const [counts, setCounts] = useState({ open: 0, inProgress: 0, resolved: 0, total: 0 });
@@ -131,6 +133,7 @@ export function SupportIssuesModal({
       setMessage('');
       setMediaId('');
       setSuccess('Your report was sent to the household admin. Check below for replies and status updates.');
+      onIssueSubmitted?.();
       await loadIssues();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to submit issue report.');

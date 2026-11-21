@@ -21,6 +21,7 @@ import type {
   MediaItem,
   ReleaseStatus,
   UpcomingCatalogResponse,
+  UserIssuesResponse,
   UserProfile,
 } from './types';
 
@@ -61,6 +62,13 @@ export default function App() {
     open: boolean;
     preselectedMedia: MediaItem | null;
   }>({ open: false, preselectedMedia: null });
+  const [adminIssueCounts, setAdminIssueCounts] = useState({
+    open: 0,
+    inProgress: 0,
+    resolved: 0,
+    total: 0,
+  });
+  const [adminIssuesNonce, setAdminIssuesNonce] = useState(0);
   const [selectedBrowseIndex, setSelectedBrowseIndex] = useState<number | null>(null);
 
   const browseGridRef = useRef<HTMLDivElement>(null);
@@ -128,6 +136,49 @@ export default function App() {
       setUpcomingItems([]);
     }
   }, [activeProfile, loadCatalog]);
+
+  const isPrimaryAdmin = Boolean(activeProfile?.isPrimary && !activeProfile.isKids);
+
+  const refreshAdminIssueCounts = useCallback(async () => {
+    if (!isPrimaryAdmin) {
+      setAdminIssueCounts({ open: 0, inProgress: 0, resolved: 0, total: 0 });
+      return;
+    }
+    try {
+      const res = await apiRequest<UserIssuesResponse>('/api/admin/issues');
+      setAdminIssueCounts(res.counts);
+    } catch {
+      // Keep prior counts if transient network failure occurs
+    }
+  }, [isPrimaryAdmin]);
+
+  useEffect(() => {
+    if (!isPrimaryAdmin) {
+      setAdminIssueCounts({ open: 0, inProgress: 0, resolved: 0, total: 0 });
+      return;
+    }
+
+    void refreshAdminIssueCounts();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshAdminIssueCounts();
+      }
+    }, 15_000);
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshAdminIssueCounts();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [isPrimaryAdmin, refreshAdminIssueCounts]);
 
   // Server-backed CMS query for Browse (type + multi-facet filters + sort + scored search + pagination)
   useEffect(() => {
@@ -547,6 +598,9 @@ export default function App() {
         onNavigate={(next) => {
           if (next === 'security' && activeProfile.isKids) return;
           if (next === 'admin' && (!activeProfile.isPrimary || activeProfile.isKids)) return;
+          if (next === 'admin') {
+            setAdminIssuesNonce(0);
+          }
           setSection(next);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
@@ -560,12 +614,25 @@ export default function App() {
         }}
         onSwitchProfile={handleSwitchProfile}
         onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
+        adminIssueCounts={isPrimaryAdmin ? adminIssueCounts : undefined}
+        onOpenAdminIssues={() => {
+          if (!isPrimaryAdmin) return;
+          setAdminIssuesNonce((n) => n + 1);
+          setSection('admin');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
         onSignOut={handleSignOut}
       />
 
       <main className="flex-1">
-        {section === 'admin' && activeProfile.isPrimary && !activeProfile.isKids ? (
-          <AdminStudioView onCatalogChanged={loadCatalog} onPlayMedia={setPlayingItem} />
+        {section === 'admin' && isPrimaryAdmin ? (
+          <AdminStudioView
+            onCatalogChanged={loadCatalog}
+            onPlayMedia={setPlayingItem}
+            openIssuesNonce={adminIssuesNonce}
+            externalIssueCounts={adminIssueCounts}
+            onIssueCountsChanged={setAdminIssueCounts}
+          />
         ) : section === 'security' && !activeProfile.isKids ? (
           <SecurityCenterView account={account} onSwitchProfile={handleSwitchProfile} />
         ) : section === 'history' ? (
@@ -1142,6 +1209,11 @@ export default function App() {
         activeProfile={activeProfile}
         catalogItems={[...catalog, ...upcomingItems]}
         preselectedMedia={supportModalState.preselectedMedia}
+        onIssueSubmitted={() => {
+          if (isPrimaryAdmin) {
+            void refreshAdminIssueCounts();
+          }
+        }}
       />
     </div>
   );

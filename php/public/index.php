@@ -387,10 +387,30 @@ if ($activeProfile && $action === 'watch' && !empty($_GET['id'])) {
     }
 }
 
+$isPrimaryAdminProfile = $userId && $activeProfile
+    && (int)$activeProfile['is_primary'] === 1
+    && (int)$activeProfile['is_kids'] === 0;
 $issueStatusFilter = (string)($_GET['issue_status'] ?? 'all');
 $userIssues = ($userId && $activeProfile)
     ? CatalogController::listUserIssues($userId, $activeProfile, $issueStatusFilter)
     : [];
+$openIssuesCount = 0;
+$inProgressIssuesCount = 0;
+$totalIssuesCount = 0;
+if ($isPrimaryAdminProfile) {
+    $allAdminIssues = ($issueStatusFilter === 'all')
+        ? $userIssues
+        : CatalogController::listUserIssues($userId, $activeProfile, 'all');
+    $totalIssuesCount = count($allAdminIssues);
+    foreach ($allAdminIssues as $adminIssueRow) {
+        $st = (string)($adminIssueRow['status'] ?? '');
+        if ($st === 'open') {
+            $openIssuesCount++;
+        } elseif ($st === 'in_progress') {
+            $inProgressIssuesCount++;
+        }
+    }
+}
 
 if ($action === 'issues' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
     header('Content-Type: application/json; charset=utf-8');
@@ -399,7 +419,14 @@ if ($action === 'issues' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()
         echo json_encode(['error' => 'Active profile required.']);
         exit;
     }
-    echo json_encode(['issues' => $userIssues]);
+    echo json_encode([
+        'issues' => $userIssues,
+        'counts' => $isPrimaryAdminProfile ? [
+            'open' => $openIssuesCount,
+            'in_progress' => $inProgressIssuesCount,
+            'total' => $totalIssuesCount,
+        ] : null,
+    ]);
     exit;
 }
 
@@ -643,10 +670,22 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
     .admin-panel { margin-top: 36px; padding: 20px; background: #12141A; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; }
     .admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
     .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9CA3AF; }
+    .nav-notif-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: 999px; background: #E50914; color: #FFFFFF; font-size: 10px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+    .nav-notif-badge.is-amber { background: #D97706; color: #08090B; }
+    .cover-preview-card { background: #0C0E13; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .cover-preview-frame { position: relative; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: #161820; border: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: center; }
+    .cover-preview-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cover-preview-frame img[hidden] { display: none; }
+    .cover-preview-empty { padding: 12px; text-align: center; font-size: 11px; color: #9CA3AF; }
+    .cover-preview-status { font-size: 11px; color: #9CA3AF; font-variant-numeric: tabular-nums; }
+    .cover-preview-status.ok { color: #6EE7B7; }
+    .cover-preview-status.warn { color: #FDE68A; }
+    .cover-preview-status.err { color: #FCA5A5; }
     input, select, textarea { background: #0C0E13; color: #fff; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 8px 12px; font-family: inherit; font-size: 13px; }
   </style>
   <script src="/connection.js" defer></script>
   <script src="/browse-shortcuts.js" defer></script>
+  <script src="/admin-cover-preview.js" defer></script>
 </head>
 <body>
 <div class="container">
@@ -741,9 +780,16 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
       <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
         <?php if ($activeProfile): ?>
           <a href="#support-issues" class="btn btn-secondary">Support &amp; Issues</a>
-          <?php if ((int)$activeProfile['is_primary'] === 1 && (int)$activeProfile['is_kids'] === 0): ?>
+          <?php if ($isPrimaryAdminProfile): ?>
             <a href="#admin-studio" class="btn btn-secondary">Admin Studio</a>
-            <a href="#admin-issues" class="btn btn-secondary">Resolve Issues</a>
+            <a href="#admin-issues" class="btn btn-secondary" aria-label="Resolve Issues (<?= (int)$openIssuesCount ?> open)">
+              Resolve Issues
+              <?php if ($openIssuesCount > 0): ?>
+                <span class="nav-notif-badge"><?= $openIssuesCount > 99 ? '99+' : (int)$openIssuesCount ?></span>
+              <?php elseif ($inProgressIssuesCount > 0): ?>
+                <span class="nav-notif-badge is-amber"><?= $inProgressIssuesCount > 99 ? '99+' : (int)$inProgressIssuesCount ?></span>
+              <?php endif; ?>
+            </a>
           <?php endif; ?>
           <span style="font-size:12px;color:#9CA3AF;">
             <?= Security::e((string)$activeProfile['name']) ?> &middot; Max <?= Security::e((string)$activeProfile['max_rating']) ?>
@@ -1108,8 +1154,18 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
             </label>
             <label class="field">
               <span>Cover Image URL (https:// or /assets/)</span>
-              <input type="text" name="backdrop_url" maxlength="512" placeholder="https://images.example.com/poster.jpg or /assets/default-cinema.jpg" />
+              <input id="php-cover-url-input" type="text" name="backdrop_url" maxlength="512" placeholder="https://images.example.com/poster.jpg or /assets/default-cinema.jpg" />
             </label>
+            <div class="cover-preview-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#D1D5DB;">
+                <strong>Cover Image Preview</strong>
+                <span id="php-cover-preview-status" class="cover-preview-status"></span>
+              </div>
+              <div class="cover-preview-frame">
+                <img id="php-cover-preview-img" alt="Cover image preview" referrerpolicy="no-referrer" hidden />
+                <div id="php-cover-preview-empty" class="cover-preview-empty">Paste a valid cover URL to preview artwork</div>
+              </div>
+            </div>
             <label class="field">
               <span>Upload MP4 / WebM Video (max 50MB)</span>
               <input type="file" name="video_file" accept="video/mp4,video/webm" />
@@ -1165,10 +1221,24 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           <h2 class="section-title" style="margin:0;">
             Admin Issue &amp; Feedback Resolution
             <span class="section-pill">Primary Admin</span>
+            <?php if ($openIssuesCount > 0): ?>
+              <span class="nav-notif-badge"><?= (int)$openIssuesCount ?> New</span>
+            <?php elseif ($inProgressIssuesCount > 0): ?>
+              <span class="nav-notif-badge is-amber"><?= (int)$inProgressIssuesCount ?> Active</span>
+            <?php endif; ?>
           </h2>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <?php foreach (['all' => 'All', 'open' => 'Open', 'in_progress' => 'In Progress', 'resolved' => 'Resolved'] as $stKey => $stLabel): ?>
-              <a class="btn <?= $issueStatusFilter === $stKey ? '' : 'btn-secondary' ?>" href="/?action=home&amp;issue_status=<?= urlencode($stKey) ?>#admin-issues"><?= Security::e($stLabel) ?></a>
+              <a class="btn <?= $issueStatusFilter === $stKey ? '' : 'btn-secondary' ?>" href="/?action=home&amp;issue_status=<?= urlencode($stKey) ?>#admin-issues">
+                <?= Security::e($stLabel) ?>
+                <?php if ($stKey === 'open' && $openIssuesCount > 0): ?>
+                  <span class="nav-notif-badge"><?= (int)$openIssuesCount ?></span>
+                <?php elseif ($stKey === 'in_progress' && $inProgressIssuesCount > 0): ?>
+                  <span class="nav-notif-badge is-amber"><?= (int)$inProgressIssuesCount ?></span>
+                <?php elseif ($stKey === 'all' && $totalIssuesCount > 0): ?>
+                  <span>(<?= (int)$totalIssuesCount ?>)</span>
+                <?php endif; ?>
+              </a>
             <?php endforeach; ?>
           </div>
         </div>

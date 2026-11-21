@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   Check,
   CheckCircle2,
   Clock,
   Edit3,
+  Eye,
   Film,
   ImageOff,
   ImagePlus,
@@ -35,9 +37,19 @@ import type {
   UserIssuesResponse,
 } from '../types';
 
+interface IssueCountsSummary {
+  open: number;
+  inProgress: number;
+  resolved: number;
+  total: number;
+}
+
 interface AdminStudioViewProps {
   onCatalogChanged: () => Promise<void>;
   onPlayMedia: (item: MediaItem) => void;
+  openIssuesNonce?: number;
+  externalIssueCounts?: IssueCountsSummary;
+  onIssueCountsChanged?: (counts: IssueCountsSummary) => void;
 }
 
 type AdminTab = 'library' | 'issues';
@@ -147,8 +159,64 @@ function HighlightMatch({ text, query }: { text: string; query: string }) {
   );
 }
 
-export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioViewProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>('library');
+function parseCoverPreviewUrl(raw: string): {
+  status: 'empty' | 'invalid' | 'valid';
+  src: string | null;
+  reason?: string;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { status: 'empty', src: null };
+  }
+  if (trimmed.length > 512 || /[\u0000-\u001F\u007F\s<>"']/.test(trimmed)) {
+    return { status: 'invalid', src: null, reason: 'URL contains whitespace or unsupported characters.' };
+  }
+  if (
+    (trimmed.startsWith('/src/assets/images/') || trimmed.startsWith('/api/covers/')) &&
+    !trimmed.includes('..') &&
+    !trimmed.startsWith('//')
+  ) {
+    return { status: 'valid', src: trimmed };
+  }
+  if (!trimmed.startsWith('https://')) {
+    return {
+      status: 'invalid',
+      src: null,
+      reason: 'Use a secure https:// image URL or a local studio cover path.',
+    };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return { status: 'invalid', src: null, reason: 'Invalid https:// URL format.' };
+    }
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      !host.includes('.')
+    ) {
+      return { status: 'invalid', src: null, reason: 'Public https:// hostname required.' };
+    }
+    return { status: 'valid', src: parsed.toString() };
+  } catch {
+    return { status: 'invalid', src: null, reason: 'Enter a complete, valid https:// image URL.' };
+  }
+}
+
+export function AdminStudioView({
+  onCatalogChanged,
+  onPlayMedia,
+  openIssuesNonce = 0,
+  externalIssueCounts,
+  onIssueCountsChanged,
+}: AdminStudioViewProps) {
+  const [activeTab, setActiveTab] = useState<AdminTab>(openIssuesNonce > 0 ? 'issues' : 'library');
   const [librarySearch, setLibrarySearch] = useState('');
   const [libraryScope, setLibraryScope] = useState<'all' | 'custom'>('all');
   const [overview, setOverview] = useState<AdminMediaOverviewResponse | null>(null);
@@ -156,13 +224,17 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
   const [saving, setSaving] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
-  const [coverImgError, setCoverImgError] = useState(false);
+  const [coverPreviewStatus, setCoverPreviewStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  const [coverDimensions, setCoverDimensions] = useState<{ width: number; height: number } | null>(null);
+  const coverImgRef = useRef<HTMLImageElement | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
   // Issues & Feedback Resolution State
   const [issues, setIssues] = useState<UserIssueItem[]>([]);
-  const [issueCounts, setIssueCounts] = useState({ open: 0, inProgress: 0, resolved: 0, total: 0 });
+  const [issueCounts, setIssueCounts] = useState<IssueCountsSummary>(
+    externalIssueCounts ?? { open: 0, inProgress: 0, resolved: 0, total: 0 }
+  );
   const [issuesLoading, setIssuesLoading] = useState(false);
   const [issueFilter, setIssueFilter] = useState<IssueFilterStatus>('all');
   const [issueSearch, setIssueSearch] = useState('');
@@ -211,31 +283,35 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
     }
   }, []);
 
-  const loadIssues = useCallback(async (status: IssueFilterStatus = issueFilter, q: string = issueSearch) => {
-    setIssuesLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (status !== 'all') params.set('status', status);
-      if (q.trim()) params.set('q', q.trim());
-      const query = params.toString();
-      const res = await apiRequest<UserIssuesResponse>(`/api/admin/issues${query ? `?${query}` : ''}`);
-      setIssues(res.issues);
-      setIssueCounts(res.counts);
-      setReplyDrafts((prev) => {
-        const next = { ...prev };
-        for (const item of res.issues) {
-          if (next[item.id] === undefined) {
-            next[item.id] = item.adminReply || '';
+  const loadIssues = useCallback(
+    async (status: IssueFilterStatus = issueFilter, q: string = issueSearch) => {
+      setIssuesLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (status !== 'all') params.set('status', status);
+        if (q.trim()) params.set('q', q.trim());
+        const query = params.toString();
+        const res = await apiRequest<UserIssuesResponse>(`/api/admin/issues${query ? `?${query}` : ''}`);
+        setIssues(res.issues);
+        setIssueCounts(res.counts);
+        onIssueCountsChanged?.(res.counts);
+        setReplyDrafts((prev) => {
+          const next = { ...prev };
+          for (const item of res.issues) {
+            if (next[item.id] === undefined) {
+              next[item.id] = item.adminReply || '';
+            }
           }
-        }
-        return next;
-      });
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load user issue reports.');
-    } finally {
-      setIssuesLoading(false);
-    }
-  }, [issueFilter, issueSearch]);
+          return next;
+        });
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Unable to load user issue reports.');
+      } finally {
+        setIssuesLoading(false);
+      }
+    },
+    [issueFilter, issueSearch, onIssueCountsChanged]
+  );
 
   useEffect(() => {
     void loadOverview();
@@ -244,8 +320,49 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
   }, [loadOverview]);
 
   useEffect(() => {
-    setCoverImgError(false);
-  }, [backdropUrl]);
+    if (openIssuesNonce > 0) {
+      setActiveTab('issues');
+      void loadIssues(issueFilter, issueSearch);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openIssuesNonce]);
+
+  useEffect(() => {
+    if (!externalIssueCounts) return;
+    const changed =
+      externalIssueCounts.open !== issueCounts.open ||
+      externalIssueCounts.inProgress !== issueCounts.inProgress ||
+      externalIssueCounts.resolved !== issueCounts.resolved ||
+      externalIssueCounts.total !== issueCounts.total;
+    if (!changed) return;
+    setIssueCounts(externalIssueCounts);
+    if (activeTab === 'issues') {
+      void loadIssues(issueFilter, issueSearch);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalIssueCounts]);
+
+  const parsedCoverPreview = parseCoverPreviewUrl(backdropUrl);
+  const validCoverSrc = parsedCoverPreview.status === 'valid' ? parsedCoverPreview.src : null;
+
+  useEffect(() => {
+    setCoverDimensions(null);
+    if (!validCoverSrc) {
+      setCoverPreviewStatus('idle');
+      return;
+    }
+    const imgEl = coverImgRef.current;
+    if (imgEl && imgEl.complete) {
+      if (imgEl.naturalWidth > 0) {
+        setCoverPreviewStatus('loaded');
+        setCoverDimensions({ width: imgEl.naturalWidth, height: imgEl.naturalHeight });
+      } else {
+        setCoverPreviewStatus('error');
+      }
+      return;
+    }
+    setCoverPreviewStatus('loading');
+  }, [validCoverSrc]);
 
   function resetForm(data: AdminMediaOverviewResponse | null = overview) {
     setEditingId(null);
@@ -405,7 +522,7 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
       audio,
       audioTracks: audioTracks.length > 0 ? audioTracks : [AUDIO_LANGUAGE_PRESETS[0]],
       subtitleTracks: subtitleTracks.length > 0 ? subtitleTracks : [SUBTITLE_PRESETS[0]],
-      backdropUrl,
+      backdropUrl: backdropUrl.trim(),
       mediaFilename: isUpcoming ? undefined : mediaFilename,
       isUpcoming,
       releaseDateLabel: isUpcoming ? releaseDateLabel : undefined,
@@ -593,15 +710,31 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
             >
               <LifeBuoy className="w-3.5 h-3.5" />
               <span>User Issues &amp; Feedback</span>
-              {issueCounts.open + issueCounts.inProgress > 0 && (
+              {issueCounts.open > 0 ? (
                 <span
+                  aria-label={`${issueCounts.open} new open issue${issueCounts.open === 1 ? '' : 's'}`}
                   className={`font-mono-code tabular-nums text-[11px] px-1.5 py-0.5 rounded ${
                     activeTab === 'issues'
                       ? 'bg-[#E50914] text-white'
-                      : 'bg-[#E50914]/20 text-[#FCA5A5]'
+                      : 'bg-[#E50914]/25 text-[#FCA5A5]'
                   }`}
                 >
-                  {issueCounts.open + issueCounts.inProgress}
+                  {issueCounts.open} new
+                </span>
+              ) : issueCounts.inProgress > 0 ? (
+                <span
+                  aria-label={`${issueCounts.inProgress} in progress`}
+                  className={`font-mono-code tabular-nums text-[11px] px-1.5 py-0.5 rounded ${
+                    activeTab === 'issues'
+                      ? 'bg-amber-500 text-[#08090B]'
+                      : 'bg-amber-500/20 text-amber-200'
+                  }`}
+                >
+                  {issueCounts.inProgress} active
+                </span>
+              ) : (
+                <span className="font-mono-code tabular-nums text-[11px] opacity-70">
+                  ({issueCounts.total})
                 </span>
               )}
             </button>
@@ -707,13 +840,16 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
             </div>
           </div>
 
-          {/* Artwork Cover Picker / Upload / Direct URL */}
-          <div className="bg-[#0B0D12] border border-white/10 rounded-xl p-4 space-y-3.5">
+          {/* Artwork Cover Picker / Upload / Direct URL + Real-Time Cover Image Preview */}
+          <div className="bg-[#0B0D12] border border-white/10 rounded-xl p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="text-xs font-semibold text-white">16:9 Cinema Cover &amp; Backdrop Artwork</div>
+                <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                  <Eye className="w-3.5 h-3.5 text-[#E50914]" aria-hidden="true" />
+                  <span>16:9 Cinema Cover &amp; Backdrop Artwork</span>
+                </div>
                 <div className="text-[11px] text-[#9CA3AF]">
-                  Paste an <code className="text-[#D1D5DB]">https://</code> image URL, upload artwork, or choose a studio still.
+                  Paste an <code className="text-[#D1D5DB]">https://</code> image URL, upload artwork, or choose a studio still for real-time verification.
                 </div>
               </div>
               <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-white text-xs font-medium cursor-pointer transition-colors">
@@ -729,44 +865,156 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
               </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-start">
-              <div className="aspect-video rounded-lg overflow-hidden bg-[#161820] border border-white/10 flex items-center justify-center">
-                {backdropUrl && !coverImgError ? (
-                  <img
-                    src={backdropUrl}
-                    alt="Backdrop preview"
-                    referrerPolicy="no-referrer"
-                    onError={() => setCoverImgError(true)}
-                    className="w-full h-full object-cover"
-                  />
-                ) : (
-                  <div className="flex flex-col items-center justify-center text-center p-2 text-[11px] text-[#9CA3AF] gap-1">
-                    <ImageOff className="w-4 h-4 text-[#6B7280]" />
-                    <span>{backdropUrl ? 'Preview unavailable — check URL' : 'No cover artwork'}</span>
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-start">
+              {/* Live 16:9 Cover Image Preview Card */}
+              <div className="md:col-span-2 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-[#D1D5DB]">Cover Image Preview</span>
+                  {parsedCoverPreview.status === 'valid' && coverPreviewStatus === 'loaded' && coverDimensions ? (
+                    <span className="font-mono-code tabular-nums text-[10px] text-emerald-300 inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                      {coverDimensions.width}&times;{coverDimensions.height}
+                    </span>
+                  ) : parsedCoverPreview.status === 'valid' && coverPreviewStatus === 'loading' ? (
+                    <span className="text-[10px] text-[#9CA3AF] inline-flex items-center gap-1">
+                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                      Checking...
+                    </span>
+                  ) : parsedCoverPreview.status === 'invalid' || coverPreviewStatus === 'error' ? (
+                    <span className="text-[10px] text-[#FCA5A5] inline-flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                      Unverified
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="relative aspect-video rounded-lg overflow-hidden bg-[#161820] border border-white/15 flex items-center justify-center">
+                  {validCoverSrc && coverPreviewStatus !== 'error' ? (
+                    <>
+                      <img
+                        ref={coverImgRef}
+                        key={validCoverSrc}
+                        src={validCoverSrc}
+                        alt={title.trim() ? `${title.trim()} cover preview` : 'Cover image preview'}
+                        referrerPolicy="no-referrer"
+                        onLoad={(e) => {
+                          setCoverPreviewStatus('loaded');
+                          setCoverDimensions({
+                            width: e.currentTarget.naturalWidth,
+                            height: e.currentTarget.naturalHeight,
+                          });
+                        }}
+                        onError={() => {
+                          setCoverPreviewStatus('error');
+                          setCoverDimensions(null);
+                        }}
+                        className={`w-full h-full object-cover transition-opacity duration-200 ${
+                          coverPreviewStatus === 'loaded' ? 'opacity-100' : 'opacity-30'
+                        }`}
+                      />
+                      {coverPreviewStatus === 'loading' && (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#08090B]/60 text-[11px] text-[#D1D5DB]">
+                          <Loader2 className="w-4 h-4 animate-spin text-[#E50914]" aria-hidden="true" />
+                          <span>Loading preview...</span>
+                        </div>
+                      )}
+                      {coverPreviewStatus === 'loaded' && (
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-2.5 flex items-end justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-white truncate">
+                            {title.trim() || 'Untitled Feature'}
+                          </span>
+                          <span className="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-black/70 border border-white/15 text-[#D1D5DB] shrink-0">
+                            {maturityRating}
+                          </span>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="flex flex-col items-center justify-center text-center p-3 text-[11px] text-[#9CA3AF] gap-1.5">
+                      <ImageOff className="w-5 h-5 text-[#6B7280]" aria-hidden="true" />
+                      <span>
+                        {parsedCoverPreview.status === 'invalid'
+                          ? parsedCoverPreview.reason
+                          : coverPreviewStatus === 'error'
+                            ? 'Image failed to load — verify URL permissions or format'
+                            : 'Paste a valid cover URL to preview artwork'}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Asset Quality Verification Footer */}
+                {coverPreviewStatus === 'loaded' && coverDimensions && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-[#12141A] border border-white/10">
+                    {coverDimensions.width >= 640 ? (
+                      <span className="text-emerald-300 font-medium inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        HD asset ready
+                      </span>
+                    ) : (
+                      <span className="text-amber-300 font-medium inline-flex items-center gap-1">
+                        <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                        Low resolution (&lt;640px)
+                      </span>
+                    )}
+                    <span className="font-mono-code tabular-nums text-[#9CA3AF]">
+                      {Math.abs(coverDimensions.width / Math.max(1, coverDimensions.height) - 16 / 9) <= 0.25
+                        ? '16:9 widescreen'
+                        : `${(coverDimensions.width / Math.max(1, coverDimensions.height)).toFixed(2)}:1 (cropped to 16:9)`}
+                    </span>
                   </div>
                 )}
               </div>
 
-              <div className="sm:col-span-2 space-y-2.5">
+              <div className="md:col-span-3 space-y-3">
                 <div>
-                  <label className="block text-[11px] text-[#9CA3AF] mb-1">
+                  <label htmlFor="admin-cover-url-input" className="block text-[11px] text-[#9CA3AF] mb-1">
                     Cover Image URL (<code className="text-[#D1D5DB]">https://</code> or studio path)
                   </label>
-                  <input
-                    type="text"
-                    inputMode="url"
-                    maxLength={512}
-                    value={backdropUrl}
-                    onChange={(e) => setBackdropUrl(e.target.value)}
-                    placeholder="https://images.example.com/poster.jpg or /src/assets/images/..."
-                    className="w-full bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
-                  />
+                  <div className="relative">
+                    <input
+                      id="admin-cover-url-input"
+                      type="text"
+                      inputMode="url"
+                      maxLength={512}
+                      value={backdropUrl}
+                      onChange={(e) => setBackdropUrl(e.target.value)}
+                      onPaste={(e) => {
+                        const pasted = e.clipboardData.getData('text');
+                        if (pasted) {
+                          e.preventDefault();
+                          setBackdropUrl(pasted.trim());
+                        }
+                      }}
+                      placeholder="https://images.example.com/poster.jpg or /src/assets/images/..."
+                      className={`w-full bg-[#12141A] border rounded-lg pl-3 pr-8 py-2 text-xs text-white placeholder-[#6B7280] focus:outline-none transition-colors ${
+                        parsedCoverPreview.status === 'invalid' || coverPreviewStatus === 'error'
+                          ? 'border-[#E50914] focus:border-[#E50914]'
+                          : coverPreviewStatus === 'loaded'
+                            ? 'border-emerald-500/50 focus:border-emerald-400'
+                            : 'border-white/15 focus:border-[#E50914]'
+                      }`}
+                    />
+                    {backdropUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setBackdropUrl('')}
+                        aria-label="Clear cover image URL"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[#9CA3AF] hover:text-white hover:bg-white/10"
+                      >
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  {parsedCoverPreview.status === 'invalid' && (
+                    <p className="mt-1 text-[11px] text-[#FCA5A5]">{parsedCoverPreview.reason}</p>
+                  )}
                 </div>
 
                 <div>
                   <label className="block text-[11px] text-[#9CA3AF] mb-1">Curated Backdrop Selection</label>
                   <select
-                    value={isCuratedBackdrop ? backdropUrl : ''}
+                    value={isCuratedBackdrop ? backdropUrl.trim() : ''}
                     onChange={(e) => {
                       if (e.target.value) setBackdropUrl(e.target.value);
                     }}
@@ -774,7 +1022,7 @@ export function AdminStudioView({ onCatalogChanged, onPlayMedia }: AdminStudioVi
                   >
                     {!isCuratedBackdrop && (
                       <option value="">
-                        {backdropUrl.startsWith('/api/covers/')
+                        {backdropUrl.trim().startsWith('/api/covers/')
                           ? 'Using uploaded cover image'
                           : 'Using custom cover URL'}
                       </option>
