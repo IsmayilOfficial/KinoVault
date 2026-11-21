@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { MaturityRating } from './catalog.ts';
+import type { AudioTrackOption, MaturityRating, MediaType, ReleaseStatus, SubtitleTrackOption } from './catalog.ts';
 import { generateRandomToken, hashSecret } from './security.ts';
 
 export type AvatarKey = 'crimson' | 'obsidian' | 'cobalt' | 'amber' | 'emerald' | 'silver';
@@ -91,6 +91,60 @@ export interface SecurityAuditRecord {
   timestamp: number;
 }
 
+export interface CustomMediaRecord {
+  id: string;
+  accountId: string;
+  mediaType: MediaType;
+  seasonsLabel?: string;
+  title: string;
+  tagline: string;
+  synopsis: string;
+  explanation: string;
+  director: string;
+  cast: string[];
+  year: number;
+  country?: string;
+  durationLabel: string;
+  durationSeconds: number;
+  maturityRating: MaturityRating;
+  genres: string[];
+  quality: '4K HDR' | '1080p HD';
+  audio: 'Dolby Atmos' | '5.1 Surround';
+  audioTracks?: AudioTrackOption[];
+  subtitleTracks?: SubtitleTrackOption[];
+  backdropUrl: string;
+  mediaFilename?: string;
+  featured: boolean;
+  trendingRank?: number;
+  viewCount: number;
+  popularityScore: number;
+  isUpcoming: boolean;
+  releaseDateLabel?: string;
+  releaseStatus?: ReleaseStatus | null;
+  createdAt: number;
+}
+
+export type IssueCategory = 'playback' | 'subtitles_audio' | 'catalog' | 'account' | 'feedback';
+export type IssueStatus = 'open' | 'in_progress' | 'resolved';
+
+export interface UserIssueRecord {
+  id: string;
+  accountId: string;
+  profileId: string;
+  profileName: string;
+  mediaId: string | null;
+  mediaTitle: string | null;
+  category: IssueCategory;
+  subject: string;
+  message: string;
+  status: IssueStatus;
+  adminReply: string;
+  resolvedByProfileName: string | null;
+  createdAt: number;
+  updatedAt: number;
+  resolvedAt: number | null;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -101,6 +155,8 @@ export interface StoreSchema {
   progress: ProgressRecord[];
   watchHistory: WatchHistoryRecord[];
   auditLogs: SecurityAuditRecord[];
+  customMedia: CustomMediaRecord[];
+  userIssues: UserIssueRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
@@ -116,6 +172,8 @@ const EMPTY_STORE: StoreSchema = {
   progress: [],
   watchHistory: [],
   auditLogs: [],
+  customMedia: [],
+  userIssues: [],
 };
 
 function ensureDataDir(): void {
@@ -143,6 +201,8 @@ export function loadStore(): StoreSchema {
       progress: Array.isArray(parsed.progress) ? parsed.progress : [],
       watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],
+      userIssues: Array.isArray(parsed.userIssues) ? parsed.userIssues : [],
     };
   } catch {
     return structuredClone(EMPTY_STORE);
@@ -343,6 +403,43 @@ export function ensureDemoHousehold(store: StoreSchema): AccountRecord {
     mediaId: 'meridian-nine',
     favoritedAt: now - 3500_000,
   });
+
+  store.userIssues.push(
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      profileId: guestProfileId,
+      profileName: 'Guest',
+      mediaId: 'velvet-alibi',
+      mediaTitle: 'The Velvet Alibi',
+      category: 'subtitles_audio',
+      subject: 'English [CC] timing slightly early in Episode 2',
+      message: 'Captions appear about one second before dialogue during the harbor scene.',
+      status: 'open',
+      adminReply: '',
+      resolvedByProfileName: null,
+      createdAt: now - 1800_000,
+      updatedAt: now - 1800_000,
+      resolvedAt: null,
+    },
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      profileId: kidsProfileId,
+      profileName: 'Kids',
+      mediaId: 'clockwork-harbor',
+      mediaTitle: 'Clockwork Harbor',
+      category: 'feedback',
+      subject: 'Requesting more animated adventure titles',
+      message: 'Loved Clockwork Harbor! Could we add more animated sea-voyage films to Family Cinema?',
+      status: 'resolved',
+      adminReply: 'Added two upcoming animated titles to Coming Soon — Kyoto Solstice and Amber Observatory.',
+      resolvedByProfileName: 'Alex',
+      createdAt: now - 172_800_000,
+      updatedAt: now - 86_400_000,
+      resolvedAt: now - 86_400_000,
+    }
+  );
 
   appendAuditLog(store, accountId, 'HOUSEHOLD_CREATED', 'Demo household initialized with profile maturity controls.');
   saveStore(store);

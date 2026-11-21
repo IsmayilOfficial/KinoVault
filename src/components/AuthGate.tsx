@@ -13,7 +13,6 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [resetToken, setResetToken] = useState('');
-  const [devResetPreview, setDevResetPreview] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -26,15 +25,11 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
     setLoading(true);
     try {
       if (mode === 'forgot') {
-        const res = await apiRequest<{ ok: boolean; message: string; devPreviewToken?: string }>(
+        const res = await apiRequest<{ ok: boolean; message: string }>(
           '/api/auth/forgot-password',
           { method: 'POST', body: { email } }
         );
         setNotice(res.message);
-        if (res.devPreviewToken) {
-          setDevResetPreview(res.devPreviewToken);
-          setResetToken(res.devPreviewToken);
-        }
         setMode('reset');
         return;
       }
@@ -46,7 +41,6 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         });
         setPassword('');
         setResetToken('');
-        setDevResetPreview('');
         setNotice(res.message);
         setMode('login');
         return;
@@ -195,11 +189,6 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           {notice && (
             <div className="mb-5 px-3.5 py-2.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-200 leading-relaxed">
               {notice}
-              {devResetPreview && (
-                <div className="mt-2 pt-2 border-t border-emerald-500/20 font-mono-code text-[11px] break-all text-white">
-                  Dev Preview Token: {devResetPreview}
-                </div>
-              )}
             </div>
           )}
 

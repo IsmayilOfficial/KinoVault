@@ -7,6 +7,8 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import {
   ALL_GENRES,
+  ALLOWED_RELEASE_STATUSES,
+  CURATED_BACKDROPS,
   getAnyMediaById,
   getMediaById,
   isRatingAllowed,
@@ -15,8 +17,14 @@ import {
   resolveAudioTracks,
   resolveSubtitleTracks,
   scoreAndFilterCatalog,
+  STUDIO_MEDIA_FILES,
   UPCOMING_CATALOG,
+  type AudioTrackOption,
+  type CatalogSort,
   type MaturityRating,
+  type MediaItem,
+  type ReleaseStatus,
+  type SubtitleTrackOption,
 } from './server/catalog.ts';
 import {
   clearSessionCookie,
@@ -39,6 +47,7 @@ import {
   STREAM_TICKET_TTL_SEC,
   stripDangerousKeys,
   timingSafeStringEqual,
+  validateCoverBackdropUrl,
   validateEmail,
   validatePasswordStrength,
   validatePinFormat,
@@ -53,8 +62,13 @@ import {
   saveStore,
   type AccountRecord,
   type AvatarKey,
+  type CustomMediaRecord,
+  type IssueCategory,
+  type IssueStatus,
   type ProfileRecord,
   type SessionRecord,
+  type StoreSchema,
+  type UserIssueRecord,
 } from './server/store.ts';
 
 dotenv.config();
@@ -76,6 +90,69 @@ declare global {
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const MEDIA_ROOT = path.resolve(process.cwd(), 'server', 'media');
+const COVERS_ROOT = path.resolve(process.cwd(), 'server', 'data', 'covers');
+
+function customRecordToMediaItem(rec: CustomMediaRecord): MediaItem {
+  return {
+    id: rec.id,
+    mediaType: rec.mediaType,
+    seasonsLabel: rec.seasonsLabel,
+    title: rec.title,
+    tagline: rec.tagline,
+    synopsis: rec.synopsis,
+    explanation: rec.explanation,
+    director: rec.director,
+    cast: rec.cast,
+    year: rec.year,
+    country: rec.country || 'United States',
+    durationLabel: rec.durationLabel,
+    durationSeconds: rec.durationSeconds,
+    maturityRating: rec.maturityRating,
+    genres: rec.genres,
+    quality: rec.quality,
+    audio: rec.audio,
+    audioTracks: rec.audioTracks,
+    subtitleTracks: rec.subtitleTracks,
+    backdropUrl: rec.backdropUrl,
+    mediaFilename: rec.mediaFilename,
+    featured: rec.featured,
+    trendingRank: rec.trendingRank,
+    viewCount: rec.viewCount,
+    popularityScore: rec.popularityScore,
+    isUpcoming: rec.isUpcoming,
+    releaseDateLabel: rec.releaseDateLabel,
+    releaseStatus: rec.releaseStatus ?? (rec.isUpcoming ? 'announcement' : null),
+    isCustom: true,
+  };
+}
+
+function getAccountCatalog(accountId: string, store: StoreSchema): MediaItem[] {
+  const customReleased = store.customMedia
+    .filter((m) => m.accountId === accountId && !m.isUpcoming)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(customRecordToMediaItem);
+  return [...customReleased, ...MEDIA_CATALOG];
+}
+
+function getAccountUpcoming(accountId: string, store: StoreSchema): MediaItem[] {
+  const customUpcoming = store.customMedia
+    .filter((m) => m.accountId === accountId && m.isUpcoming)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map(customRecordToMediaItem);
+  return [...customUpcoming, ...UPCOMING_CATALOG];
+}
+
+function findAccountMediaById(accountId: string, mediaId: string, store: StoreSchema): MediaItem | undefined {
+  const custom = store.customMedia.find((m) => m.accountId === accountId && m.id === mediaId && !m.isUpcoming);
+  if (custom) return customRecordToMediaItem(custom);
+  return getMediaById(mediaId);
+}
+
+function findAnyAccountMediaById(accountId: string, mediaId: string, store: StoreSchema): MediaItem | undefined {
+  const custom = store.customMedia.find((m) => m.accountId === accountId && m.id === mediaId);
+  if (custom) return customRecordToMediaItem(custom);
+  return getAnyMediaById(mediaId);
+}
 
 const authRateLimiter = new SlidingRateLimiter(15, 15 * 60 * 1000);
 const apiRateLimiter = new SlidingRateLimiter(240, 60 * 1000);
@@ -122,16 +199,31 @@ function summarizeUserAgent(ua: string | undefined): string {
 }
 
 function verifySameOriginForAuth(req: Request): boolean {
-  const origin = req.headers.origin;
   const forwardedHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'].split(',')[0].trim() : '';
   const host = forwardedHost || req.headers.host;
-  if (!origin || !host) return true;
-  try {
-    const parsed = new URL(origin);
-    return parsed.host === host;
-  } catch {
-    return false;
+  if (!host) return true;
+
+  const origin = req.headers.origin;
+  if (origin) {
+    try {
+      const parsed = new URL(origin);
+      return parsed.host === host;
+    } catch {
+      return false;
+    }
   }
+
+  const referer = req.headers.referer;
+  if (referer) {
+    try {
+      const parsed = new URL(referer);
+      return parsed.host === host;
+    } catch {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 async function startServer(): Promise<void> {
@@ -235,6 +327,18 @@ async function startServer(): Promise<void> {
     }
     if (!req.auth.activeProfile) {
       res.status(403).json({ error: 'Select a profile first.' });
+      return;
+    }
+    next();
+  }
+
+  function requireAdmin(req: Request, res: Response, next: NextFunction): void {
+    if (!req.auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (!req.auth.activeProfile || !req.auth.activeProfile.isPrimary || req.auth.activeProfile.isKids) {
+      res.status(403).json({ error: 'Primary household admin profile required.' });
       return;
     }
     next();
@@ -466,7 +570,6 @@ async function startServer(): Promise<void> {
     store.passwordResets = store.passwordResets.filter((r) => r.expiresAt > now && r.usedAt === null);
 
     const account = store.accounts.find((a) => a.email === email && !a.isDemo);
-    let devPreviewToken: string | undefined;
 
     if (account) {
       // Invalidate any prior unused reset tokens for this account
@@ -482,17 +585,12 @@ async function startServer(): Promise<void> {
       });
       appendAuditLog(store, account.id, 'PASSWORD_RESET_REQUESTED', 'Single-use password reset token issued (15m TTL).');
       saveStore(store);
-
-      // Security: Never expose reset tokens in production HTTP responses; in local preview without SMTP, expose only in dev mode
-      if (!IS_PROD) {
-        devPreviewToken = rawResetToken;
-      }
+      // Security: Never expose reset tokens in HTTP responses; dispatch strictly out-of-band via configured mailer.
     }
 
     res.json({
       ok: true,
       message: 'If an account matches that email, a single-use reset token has been generated (expires in 15 minutes).',
-      ...(devPreviewToken ? { devPreviewToken } : {}),
     });
   });
 
@@ -722,8 +820,8 @@ async function startServer(): Promise<void> {
 
   app.post('/api/profiles', requireAuth, requireCsrf, (req: Request, res: Response) => {
     const { account, activeProfile } = req.auth!;
-    if (activeProfile?.isKids) {
-      res.status(403).json({ error: 'Kids profiles cannot manage household profiles.' });
+    if (activeProfile && (!activeProfile.isPrimary || activeProfile.isKids)) {
+      res.status(403).json({ error: 'Only the primary household profile can create viewer profiles.' });
       return;
     }
 
@@ -788,8 +886,8 @@ async function startServer(): Promise<void> {
 
   app.patch('/api/profiles/:id', requireAuth, requireCsrf, (req: Request, res: Response) => {
     const { account, activeProfile, session } = req.auth!;
-    if (activeProfile?.isKids) {
-      res.status(403).json({ error: 'Kids profiles cannot modify profile settings.' });
+    if (activeProfile && (!activeProfile.isPrimary || activeProfile.isKids)) {
+      res.status(403).json({ error: 'Only the primary household profile can modify profile settings.' });
       return;
     }
 
@@ -800,10 +898,19 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (profile.pinHash !== null && req.body?.pin !== undefined) {
+    const touchesRestrictedFields =
+      req.body?.pin !== undefined || req.body?.maxRating !== undefined || req.body?.isKids !== undefined;
+    const isPinVerifiedForTarget =
+      session.pinUnlockedProfileIds.includes(profile.id) ||
+      (() => {
+        const currentPin = validatePinFormat(req.body?.currentPin);
+        return Boolean(currentPin && profile.pinHash && verifySecret(currentPin, profile.pinHash));
+      })();
+
+    if (profile.pinHash !== null && (req.body?.pin !== undefined || (touchesRestrictedFields && !isPinVerifiedForTarget))) {
       const currentPin = validatePinFormat(req.body?.currentPin);
       if (!currentPin || !verifySecret(currentPin, profile.pinHash)) {
-        res.status(403).json({ error: 'Current 4–6 digit PIN is required to change or remove the profile lock.' });
+        res.status(403).json({ error: 'Current 4–6 digit PIN is required to modify protected profile controls.' });
         return;
       }
     }
@@ -864,8 +971,8 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/profiles/:id', requireAuth, requireCsrf, (req: Request, res: Response) => {
     const { account, activeProfile } = req.auth!;
-    if (activeProfile?.isKids) {
-      res.status(403).json({ error: 'Kids profiles cannot delete profiles.' });
+    if (activeProfile && (!activeProfile.isPrimary || activeProfile.isKids)) {
+      res.status(403).json({ error: 'Only the primary household profile can delete viewer profiles.' });
       return;
     }
 
@@ -895,13 +1002,19 @@ async function startServer(): Promise<void> {
     res.json({ ok: true });
   });
 
-  // Catalog with Movie/Show type, genre, and scored search
+  // Catalog with Movie/Show type, multi-facet filters (country, year, genre, status), sort, scored search & pagination
   app.get('/api/catalog', requireActiveProfile, (req: Request, res: Response) => {
     const profile = req.auth!.activeProfile!;
     const store = loadStore();
 
     const genreFilter = typeof req.query.genre === 'string' ? req.query.genre.trim() : 'All Titles';
     const mediaTypeFilter = typeof req.query.type === 'string' ? req.query.type.trim() : 'all';
+    const countryFilter = typeof req.query.country === 'string' ? sanitizeDisplayText(req.query.country, 64) : 'all';
+    const yearFilter = typeof req.query.year === 'string' ? sanitizeDisplayText(req.query.year, 16) : 'all';
+    const statusFilter = typeof req.query.status === 'string' ? sanitizeDisplayText(req.query.status, 32) : 'all';
+    const rawSort = typeof req.query.sort === 'string' ? req.query.sort.trim() : 'featured';
+    const sortMode: CatalogSort =
+      rawSort === 'popular' || rawSort === 'newest' || rawSort === 'title' ? rawSort : 'featured';
     const searchQuery = typeof req.query.q === 'string' ? sanitizeDisplayText(req.query.q, 80) : '';
 
     const watchlistIds = new Set(
@@ -916,14 +1029,41 @@ async function startServer(): Promise<void> {
         .map((p) => [p.mediaId, { positionSeconds: p.positionSeconds, durationSeconds: p.durationSeconds, updatedAt: p.updatedAt }])
     );
 
-    const allowedCatalog = MEDIA_CATALOG.filter((item) => isRatingAllowed(item.maturityRating, profile.maxRating));
+    const combinedReleased = getAccountCatalog(req.auth!.account.id, store);
+    const combinedUpcoming = getAccountUpcoming(req.auth!.account.id, store);
+    const includeUpcoming = statusFilter === 'upcoming' || statusFilter === 'announcement' || req.query.includeUpcoming === '1';
+
+    const allowedReleased = combinedReleased.filter((item) => isRatingAllowed(item.maturityRating, profile.maxRating));
+    const allowedUpcoming = combinedUpcoming.filter((item) => isRatingAllowed(item.maturityRating, profile.maxRating));
+    const allowedCatalog = includeUpcoming ? [...allowedReleased, ...allowedUpcoming] : allowedReleased;
+
+    const facetPool = [...allowedReleased, ...allowedUpcoming];
+    const countries = Array.from(new Set(facetPool.map((item) => item.country).filter(Boolean))).sort((a, b) =>
+      a.localeCompare(b)
+    );
+    const years = Array.from(new Set(facetPool.map((item) => item.year))).sort((a, b) => b - a);
+
     const filtered = scoreAndFilterCatalog(allowedCatalog, {
       genre: genreFilter,
       mediaType: mediaTypeFilter,
+      country: countryFilter || 'all',
+      year: yearFilter || 'all',
+      releaseStatus: statusFilter || 'all',
+      sort: sortMode,
       query: searchQuery,
     });
 
-    const serializeItem = (item: (typeof MEDIA_CATALOG)[number]) => {
+    const parsedPage = typeof req.query.page === 'string' ? Number.parseInt(req.query.page, 10) : 1;
+    const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1;
+    const rawLimit = typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : NaN;
+    const pageSize =
+      Number.isFinite(rawLimit) && rawLimit >= 1
+        ? Math.min(100, rawLimit)
+        : Math.max(1, filtered.length);
+    const offset = (page - 1) * pageSize;
+    const paginated = filtered.slice(offset, offset + pageSize);
+
+    const serializeItem = (item: MediaItem) => {
       const prog = progressMap.get(item.id);
       return {
         id: item.id,
@@ -932,9 +1072,11 @@ async function startServer(): Promise<void> {
         title: item.title,
         tagline: item.tagline,
         synopsis: item.synopsis,
+        explanation: item.explanation ?? '',
         director: item.director,
         cast: item.cast,
         year: item.year,
+        country: item.country,
         durationLabel: item.durationLabel,
         durationSeconds: item.durationSeconds,
         maturityRating: item.maturityRating,
@@ -952,13 +1094,23 @@ async function startServer(): Promise<void> {
         isFavorite: favoriteIds.has(item.id),
         progressSeconds: prog?.positionSeconds ?? 0,
         lastWatchedAt: prog?.updatedAt ?? 0,
+        isUpcoming: Boolean(item.isUpcoming),
+        releaseDateLabel: item.releaseDateLabel ?? null,
+        releaseStatus: item.releaseStatus ?? null,
+        isCustom: Boolean(item.isCustom),
       };
     };
 
     res.json({
       genres: ALL_GENRES,
-      items: filtered.map(serializeItem),
-      totalAllowedCount: allowedCatalog.length,
+      countries,
+      years,
+      items: paginated.map(serializeItem),
+      totalAllowedCount: allowedReleased.length,
+      totalCount: filtered.length,
+      page,
+      pageSize,
+      hasMore: offset + paginated.length < filtered.length,
     });
   });
 
@@ -974,7 +1126,8 @@ async function startServer(): Promise<void> {
       store.favorites.filter((f) => f.profileId === profile.id).map((f) => f.mediaId)
     );
 
-    const allowedUpcoming = UPCOMING_CATALOG.filter((item) =>
+    const combinedUpcoming = getAccountUpcoming(req.auth!.account.id, store);
+    const allowedUpcoming = combinedUpcoming.filter((item) =>
       isRatingAllowed(item.maturityRating, profile.maxRating)
     );
 
@@ -985,9 +1138,11 @@ async function startServer(): Promise<void> {
       title: item.title,
       tagline: item.tagline,
       synopsis: item.synopsis,
+      explanation: item.explanation ?? '',
       director: item.director,
       cast: item.cast,
       year: item.year,
+      country: item.country,
       durationLabel: item.durationLabel,
       durationSeconds: item.durationSeconds,
       maturityRating: item.maturityRating,
@@ -1007,6 +1162,8 @@ async function startServer(): Promise<void> {
       lastWatchedAt: 0,
       isUpcoming: true,
       releaseDateLabel: item.releaseDateLabel ?? 'Coming Soon',
+      releaseStatus: item.releaseStatus ?? 'announcement',
+      isCustom: Boolean(item.isCustom),
     }));
 
     res.json({
@@ -1015,10 +1172,472 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Safe static cover serving for Admin uploaded backdrops
+  app.get('/api/covers/:filename', requireAuth, (req: Request, res: Response) => {
+    const filePath = resolveSafeMediaPath(COVERS_ROOT, req.params.filename);
+    if (!filePath || !fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Cover artwork not found.' });
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const mime =
+      ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    const coverStream = fs.createReadStream(filePath);
+    coverStream.on('error', () => {
+      if (!res.headersSent) res.status(500).end();
+      else res.end();
+    });
+    res.on('close', () => {
+      if (!coverStream.destroyed) coverStream.destroy();
+    });
+    coverStream.pipe(res);
+  });
+
+  // Admin Studio CMS: Overview + Upload Video + Upload Cover + Create/Update/Delete Media
+  app.get('/api/admin/media', requireAdmin, (req: Request, res: Response) => {
+    const accountId = req.auth!.account.id;
+    const store = loadStore();
+    const combined = [...getAccountCatalog(accountId, store), ...getAccountUpcoming(accountId, store)];
+
+    res.json({
+      items: combined.map((item) => ({
+        id: item.id,
+        title: item.title,
+        mediaType: item.mediaType,
+        seasonsLabel: item.seasonsLabel ?? null,
+        tagline: item.tagline,
+        synopsis: item.synopsis,
+        explanation: item.explanation ?? '',
+        director: item.director,
+        cast: item.cast,
+        year: item.year,
+        country: item.country,
+        durationLabel: item.durationLabel,
+        durationSeconds: item.durationSeconds,
+        maturityRating: item.maturityRating,
+        genres: item.genres,
+        quality: item.quality,
+        audio: item.audio,
+        audioTracks: resolveAudioTracks(item),
+        subtitleTracks: resolveSubtitleTracks(item),
+        backdropUrl: item.backdropUrl,
+        mediaFilename: item.mediaFilename ?? null,
+        featured: item.featured,
+        popularityScore: item.popularityScore ?? 0,
+        viewCount: item.viewCount ?? 0,
+        isUpcoming: Boolean(item.isUpcoming),
+        releaseDateLabel: item.releaseDateLabel ?? null,
+        releaseStatus: item.releaseStatus ?? null,
+        isCustom: Boolean(item.isCustom),
+      })),
+      genres: ALL_GENRES.filter((g) => g !== 'All Titles'),
+      studioVideos: STUDIO_MEDIA_FILES,
+      curatedBackdrops: CURATED_BACKDROPS,
+    });
+  });
+
+  function hasValidVideoMagicBytes(buf: Buffer, isWebm: boolean): boolean {
+    if (isWebm) {
+      // EBML header: 1A 45 DF A3
+      return buf.length >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    }
+    // ISO Base Media / MP4 'ftyp' box at offset 4
+    return buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp';
+  }
+
+  function hasValidImageMagicBytes(buf: Buffer, ext: '.jpg' | '.png' | '.webp'): boolean {
+    if (ext === '.jpg') {
+      return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    }
+    if (ext === '.png') {
+      return (
+        buf.length >= 8 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a
+      );
+    }
+    // WebP: RIFF....WEBP
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+
+  app.post(
+    '/api/admin/media/upload',
+    requireAdmin,
+    requireCsrf,
+    express.raw({ type: ['video/mp4', 'video/webm'], limit: '50mb' }),
+    (req: Request, res: Response) => {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+        res.status(400).json({ error: 'Valid MP4 or WebM video file required (max 50MB).' });
+        return;
+      }
+
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      const isWebm = contentType.includes('video/webm');
+      if (!hasValidVideoMagicBytes(buf, isWebm)) {
+        res.status(400).json({ error: 'Uploaded file header does not match valid MP4 or WebM media.' });
+        return;
+      }
+
+      const ext = isWebm ? '.webm' : '.mp4';
+      if (!fs.existsSync(MEDIA_ROOT)) {
+        fs.mkdirSync(MEDIA_ROOT, { recursive: true, mode: 0o755 });
+      }
+
+      const filename = `custom-${crypto.randomUUID()}${ext}`;
+      const targetPath = resolveSafeMediaPath(MEDIA_ROOT, filename);
+      if (!targetPath) {
+        res.status(400).json({ error: 'Invalid upload path.' });
+        return;
+      }
+
+      fs.writeFileSync(targetPath, buf, { mode: 0o644 });
+      const store = loadStore();
+      appendAuditLog(
+        store,
+        req.auth!.account.id,
+        'MEDIA_FILE_UPLOADED',
+        `Uploaded studio stream ${filename} (${Math.round(buf.length / 1024)} KB).`
+      );
+      saveStore(store);
+
+      res.status(201).json({ mediaFilename: filename, sizeBytes: buf.length });
+    }
+  );
+
+  app.post(
+    '/api/admin/media/upload-cover',
+    requireAdmin,
+    requireCsrf,
+    express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '5mb' }),
+    (req: Request, res: Response) => {
+      const buf = req.body;
+      if (!Buffer.isBuffer(buf) || buf.length < 32) {
+        res.status(400).json({ error: 'Valid JPEG, PNG, or WebP cover image required (max 5MB).' });
+        return;
+      }
+
+      const contentType = String(req.headers['content-type'] || '').toLowerCase();
+      const ext: '.jpg' | '.png' | '.webp' = contentType.includes('png')
+        ? '.png'
+        : contentType.includes('webp')
+          ? '.webp'
+          : '.jpg';
+      if (!hasValidImageMagicBytes(buf, ext)) {
+        res.status(400).json({ error: 'Uploaded cover file header does not match JPEG, PNG, or WebP.' });
+        return;
+      }
+
+      if (!fs.existsSync(COVERS_ROOT)) {
+        fs.mkdirSync(COVERS_ROOT, { recursive: true, mode: 0o750 });
+      }
+
+      const filename = `cover-${crypto.randomUUID()}${ext}`;
+      const targetPath = resolveSafeMediaPath(COVERS_ROOT, filename);
+      if (!targetPath) {
+        res.status(400).json({ error: 'Invalid cover path.' });
+        return;
+      }
+
+      fs.writeFileSync(targetPath, buf, { mode: 0o640 });
+      res.status(201).json({ backdropUrl: `/api/covers/${encodeURIComponent(filename)}` });
+    }
+  );
+
+  const normalizeAdminMediaInput = (
+    body: Record<string, unknown>,
+    existing?: CustomMediaRecord
+  ): { ok: true; data: Omit<CustomMediaRecord, 'id' | 'accountId' | 'createdAt'> } | { ok: false; error: string } => {
+    const title = sanitizeDisplayText(body.title ?? existing?.title ?? '', 120);
+    if (title.length < 2) {
+      return { ok: false, error: 'Title must be at least 2 characters.' };
+    }
+    const tagline = sanitizeDisplayText(body.tagline ?? existing?.tagline ?? '', 220);
+    const synopsis = sanitizeDisplayText(body.synopsis ?? existing?.synopsis ?? '', 1200);
+    const explanation = sanitizeDisplayText(body.explanation ?? existing?.explanation ?? '', 2400);
+    if (synopsis.length < 10) {
+      return { ok: false, error: 'Synopsis must be at least 10 characters.' };
+    }
+    if (explanation.length < 10) {
+      return { ok: false, error: 'Video explanation and production notes must be at least 10 characters.' };
+    }
+
+    const mediaType = (body.mediaType ?? existing?.mediaType) === 'show' ? 'show' : 'movie';
+    const seasonsLabel =
+      mediaType === 'show'
+        ? sanitizeDisplayText(body.seasonsLabel ?? existing?.seasonsLabel ?? '1 Season', 60) || '1 Season'
+        : undefined;
+    const director = sanitizeDisplayText(body.director ?? existing?.director ?? 'In-House Studio', 100) || 'In-House Studio';
+
+    const rawCast = body.cast ?? existing?.cast ?? [];
+    const cast = Array.isArray(rawCast)
+      ? rawCast.map((c) => sanitizeDisplayText(c, 60)).filter(Boolean).slice(0, 12)
+      : String(rawCast)
+          .split(',')
+          .map((c) => sanitizeDisplayText(c, 60))
+          .filter(Boolean)
+          .slice(0, 12);
+
+    const parsedYear = Number(body.year ?? existing?.year ?? new Date().getFullYear());
+    const year = Number.isFinite(parsedYear) ? Math.min(2035, Math.max(1920, Math.round(parsedYear))) : 2026;
+    const country = sanitizeDisplayText(body.country ?? existing?.country ?? 'United States', 64) || 'United States';
+
+    const isUpcoming = Boolean(body.isUpcoming ?? existing?.isUpcoming ?? false);
+    const releaseDateLabel = isUpcoming
+      ? sanitizeDisplayText(body.releaseDateLabel ?? existing?.releaseDateLabel ?? 'Coming Soon', 32) || 'Coming Soon'
+      : undefined;
+
+    const rawReleaseStatus = typeof body.releaseStatus === 'string' ? body.releaseStatus.trim() : '';
+    const releaseStatus: ReleaseStatus | null = isUpcoming
+      ? 'announcement'
+      : ALLOWED_RELEASE_STATUSES.includes(rawReleaseStatus as ReleaseStatus)
+        ? (rawReleaseStatus as ReleaseStatus)
+        : body.releaseStatus === null || body.releaseStatus === ''
+          ? null
+          : existing?.releaseStatus ?? null;
+
+    const parsedDuration = Number(body.durationSeconds ?? existing?.durationSeconds ?? 24);
+    const durationSeconds = isUpcoming
+      ? 0
+      : Number.isFinite(parsedDuration)
+        ? Math.min(36000, Math.max(5, Math.round(parsedDuration)))
+        : 24;
+    const durationLabel =
+      sanitizeDisplayText(body.durationLabel ?? existing?.durationLabel ?? `${durationSeconds}s`, 32) ||
+      (isUpcoming ? 'TBA' : `${durationSeconds}s`);
+
+    const rawRating = String(body.maturityRating ?? existing?.maturityRating ?? 'PG-13') as MaturityRating;
+    const maturityRating: MaturityRating = Object.prototype.hasOwnProperty.call(MATURITY_LEVELS, rawRating)
+      ? rawRating
+      : 'PG-13';
+
+    const allowedGenreSet = new Set<string>(ALL_GENRES.filter((g) => g !== 'All Titles'));
+    const rawGenres = body.genres ?? existing?.genres ?? ['Drama'];
+    const genres = (Array.isArray(rawGenres) ? rawGenres : [rawGenres])
+      .map((g) => sanitizeDisplayText(g, 40))
+      .filter((g) => allowedGenreSet.has(g));
+    if (genres.length === 0) {
+      genres.push('Drama');
+    }
+
+    const quality = (body.quality ?? existing?.quality) === '1080p HD' ? '1080p HD' : '4K HDR';
+    const audio = (body.audio ?? existing?.audio) === '5.1 Surround' ? '5.1 Surround' : 'Dolby Atmos';
+
+    const rawAudioTracks = Array.isArray(body.audioTracks) ? body.audioTracks : existing?.audioTracks;
+    const audioTracks: AudioTrackOption[] =
+      Array.isArray(rawAudioTracks) && rawAudioTracks.length > 0
+        ? rawAudioTracks
+            .map((t) => ({
+              code: sanitizeDisplayText((t as AudioTrackOption)?.code, 16).toLowerCase(),
+              label: sanitizeDisplayText((t as AudioTrackOption)?.label, 48),
+              channelFormat: sanitizeDisplayText((t as AudioTrackOption)?.channelFormat, 32) || audio,
+            }))
+            .filter((t) => t.code && t.label)
+            .slice(0, 8)
+        : [
+            { code: 'en', label: 'English [Original]', channelFormat: audio },
+            { code: 'es', label: 'Español', channelFormat: '5.1 Surround' },
+          ];
+
+    const rawSubTracks = Array.isArray(body.subtitleTracks) ? body.subtitleTracks : existing?.subtitleTracks;
+    const subtitleTracks: SubtitleTrackOption[] =
+      Array.isArray(rawSubTracks) && rawSubTracks.length > 0
+        ? rawSubTracks
+            .map((t) => ({
+              code: sanitizeDisplayText((t as SubtitleTrackOption)?.code, 16).toLowerCase(),
+              label: sanitizeDisplayText((t as SubtitleTrackOption)?.label, 48),
+            }))
+            .filter((t) => t.code && t.label)
+            .slice(0, 10)
+        : [
+            { code: 'en-cc', label: 'English [CC]' },
+            { code: 'es', label: 'Español' },
+          ];
+
+    const rawBackdrop = typeof body.backdropUrl === 'string' ? body.backdropUrl.trim() : '';
+    let validBackdrop = existing?.backdropUrl ?? CURATED_BACKDROPS[0].url;
+    if (rawBackdrop !== '') {
+      const checkedBackdrop = validateCoverBackdropUrl(rawBackdrop);
+      if (!checkedBackdrop) {
+        return {
+          ok: false,
+          error: 'Cover image URL must be a valid https:// image link or local studio backdrop.',
+        };
+      }
+      validBackdrop = checkedBackdrop;
+    }
+
+    let mediaFilename: string | undefined = existing?.mediaFilename;
+    if (!isUpcoming) {
+      const candidate = String(body.mediaFilename ?? existing?.mediaFilename ?? STUDIO_MEDIA_FILES[0]).trim();
+      const safeFile = resolveSafeMediaPath(MEDIA_ROOT, candidate);
+      if (!safeFile || !fs.existsSync(safeFile)) {
+        return { ok: false, error: 'Selected video file is unavailable. Upload an MP4/WebM or pick a studio stream.' };
+      }
+      mediaFilename = path.basename(safeFile);
+    } else {
+      mediaFilename = undefined;
+    }
+
+    const featured = Boolean(body.featured ?? existing?.featured ?? false) && !isUpcoming;
+    const rawPop = Number(body.popularityScore ?? existing?.popularityScore ?? 88);
+    const popularityScore = Number.isFinite(rawPop) ? Math.min(100, Math.max(0, Math.round(rawPop))) : 88;
+    const viewCount = existing?.viewCount ?? (popularityScore >= 85 ? 115_000 : 25_000);
+
+    return {
+      ok: true,
+      data: {
+        mediaType,
+        seasonsLabel,
+        title,
+        tagline: tagline || title,
+        synopsis,
+        explanation,
+        director,
+        cast: cast.length > 0 ? cast : ['Studio Ensemble'],
+        year,
+        country,
+        durationLabel,
+        durationSeconds,
+        maturityRating,
+        genres,
+        quality,
+        audio,
+        audioTracks,
+        subtitleTracks,
+        backdropUrl: validBackdrop,
+        mediaFilename,
+        featured,
+        viewCount,
+        popularityScore,
+        isUpcoming,
+        releaseDateLabel,
+        releaseStatus,
+      },
+    };
+  };
+
+  app.post('/api/admin/media', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const parsed = normalizeAdminMediaInput((req.body ?? {}) as Record<string, unknown>);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const store = loadStore();
+    const record: CustomMediaRecord = {
+      id: `custom-${crypto.randomUUID().slice(0, 12)}`,
+      accountId: req.auth!.account.id,
+      ...parsed.data,
+      createdAt: Date.now(),
+    };
+
+    if (record.featured) {
+      for (const m of store.customMedia) {
+        if (m.accountId === req.auth!.account.id) m.featured = false;
+      }
+    }
+
+    store.customMedia.unshift(record);
+    appendAuditLog(
+      store,
+      req.auth!.account.id,
+      'MEDIA_ADDED',
+      `Published "${record.title}" (${record.maturityRating}${record.isUpcoming ? ', Coming Soon' : ''}).`
+    );
+    saveStore(store);
+
+    res.status(201).json({ item: customRecordToMediaItem(record) });
+  });
+
+  app.patch('/api/admin/media/:id', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const store = loadStore();
+    const existing = store.customMedia.find(
+      (m) => m.id === req.params.id && m.accountId === req.auth!.account.id
+    );
+    if (!existing) {
+      res.status(404).json({ error: 'Custom media title not found.' });
+      return;
+    }
+
+    const parsed = normalizeAdminMediaInput((req.body ?? {}) as Record<string, unknown>, existing);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    if (parsed.data.featured) {
+      for (const m of store.customMedia) {
+        if (m.accountId === req.auth!.account.id && m.id !== existing.id) m.featured = false;
+      }
+    }
+
+    Object.assign(existing, parsed.data);
+    appendAuditLog(store, req.auth!.account.id, 'MEDIA_UPDATED', `Updated "${existing.title}".`);
+    saveStore(store);
+
+    res.json({ item: customRecordToMediaItem(existing) });
+  });
+
+  app.delete('/api/admin/media/:id', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const accountId = req.auth!.account.id;
+    const store = loadStore();
+    const target = store.customMedia.find((m) => m.id === req.params.id && m.accountId === accountId);
+    if (!target) {
+      res.status(404).json({ error: 'Custom media title not found.' });
+      return;
+    }
+
+    store.customMedia = store.customMedia.filter((m) => m.id !== target.id);
+    store.watchlist = store.watchlist.filter((w) => w.mediaId !== target.id);
+    store.favorites = store.favorites.filter((f) => f.mediaId !== target.id);
+    store.progress = store.progress.filter((p) => p.mediaId !== target.id);
+    store.watchHistory = store.watchHistory.filter((h) => h.mediaId !== target.id);
+
+    // Delete uploaded custom media/cover files if unused by other items
+    if (target.mediaFilename && target.mediaFilename.startsWith('custom-')) {
+      const stillUsed = store.customMedia.some((m) => m.mediaFilename === target.mediaFilename);
+      if (!stillUsed) {
+        const safeVideo = resolveSafeMediaPath(MEDIA_ROOT, target.mediaFilename);
+        if (safeVideo && fs.existsSync(safeVideo)) {
+          fs.unlinkSync(safeVideo);
+        }
+      }
+    }
+    if (target.backdropUrl.startsWith('/api/covers/')) {
+      const coverName = decodeURIComponent(target.backdropUrl.replace('/api/covers/', ''));
+      const stillUsed = store.customMedia.some((m) => m.backdropUrl === target.backdropUrl);
+      if (!stillUsed) {
+        const safeCover = resolveSafeMediaPath(COVERS_ROOT, coverName);
+        if (safeCover && fs.existsSync(safeCover)) {
+          fs.unlinkSync(safeCover);
+        }
+      }
+    }
+
+    appendAuditLog(store, accountId, 'MEDIA_DELETED', `Deleted custom title "${target.title}".`);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
   // Issue short-lived HMAC-SHA256 signed stream ticket bound to current session + profile + mediaId
   app.post('/api/stream/:id/ticket', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
-    const { session, activeProfile } = req.auth!;
-    const media = getMediaById(req.params.id);
+    const { account, session, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAccountMediaById(account.id, req.params.id, store);
     if (!media) {
       res.status(404).json({ error: 'Title not found.' });
       return;
@@ -1045,16 +1664,10 @@ async function startServer(): Promise<void> {
 
   // Hardened HTTP 206 Partial Content Video Streaming Endpoint (Requires Signed Stream Ticket + Live Active Session)
   app.get('/api/stream/:id', (req: Request, res: Response) => {
-    const media = getMediaById(req.params.id);
-    if (!media) {
-      res.status(404).json({ error: 'Title not found.' });
-      return;
-    }
-
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
     const verified = verifySignedStreamTicket({
       ticket,
-      mediaId: media.id,
+      mediaId: req.params.id,
       expectedSessionId: req.auth?.session.id,
       expectedProfileId: req.auth?.activeProfile?.id,
     });
@@ -1068,6 +1681,12 @@ async function startServer(): Promise<void> {
     const session = store.sessions.find((s) => s.id === verified.sessionId && s.expiresAt > now);
     if (!session || session.activeProfileId !== verified.profileId) {
       res.status(401).json({ error: 'Active session required to stream.' });
+      return;
+    }
+
+    const media = findAccountMediaById(session.accountId, req.params.id, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
       return;
     }
 
@@ -1096,14 +1715,22 @@ async function startServer(): Promise<void> {
     const rangeHeader = req.headers.range;
 
     res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Type', media.mediaFilename?.endsWith('.webm') ? 'video/webm' : 'video/mp4');
     res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'private, no-store, no-transform');
 
     if (!rangeHeader) {
       res.setHeader('Content-Length', String(fileSize));
       res.status(200);
-      fs.createReadStream(filePath).pipe(res);
+      const fullStream = fs.createReadStream(filePath);
+      fullStream.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+        else res.end();
+      });
+      res.on('close', () => {
+        if (!fullStream.destroyed) fullStream.destroy();
+      });
+      fullStream.pipe(res);
       return;
     }
 
@@ -1133,29 +1760,32 @@ async function startServer(): Promise<void> {
       if (!res.headersSent) res.status(500).end();
       else res.end();
     });
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy();
+    });
     stream.pipe(res);
   });
 
   app.post('/api/watchlist/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
-    const profile = req.auth!.activeProfile!;
-    const media = getAnyMediaById(req.params.mediaId);
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
     if (!media) {
       res.status(404).json({ error: 'Title not found.' });
       return;
     }
-    if (!isRatingAllowed(media.maturityRating, profile.maxRating)) {
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
       res.status(403).json({ error: 'Title restricted for this profile.' });
       return;
     }
 
-    const store = loadStore();
-    const existingIdx = store.watchlist.findIndex((w) => w.profileId === profile.id && w.mediaId === media.id);
+    const existingIdx = store.watchlist.findIndex((w) => w.profileId === profile!.id && w.mediaId === media.id);
     let inWatchlist = false;
     if (existingIdx >= 0) {
       store.watchlist.splice(existingIdx, 1);
       inWatchlist = false;
     } else {
-      store.watchlist.push({ profileId: profile.id, mediaId: media.id, addedAt: Date.now() });
+      store.watchlist.push({ profileId: profile!.id, mediaId: media.id, addedAt: Date.now() });
       inWatchlist = true;
     }
     saveStore(store);
@@ -1163,25 +1793,25 @@ async function startServer(): Promise<void> {
   });
 
   app.post('/api/favorites/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
-    const profile = req.auth!.activeProfile!;
-    const media = getAnyMediaById(req.params.mediaId);
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
     if (!media) {
       res.status(404).json({ error: 'Title not found.' });
       return;
     }
-    if (!isRatingAllowed(media.maturityRating, profile.maxRating)) {
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
       res.status(403).json({ error: 'Title restricted for this profile.' });
       return;
     }
 
-    const store = loadStore();
-    const existingIdx = store.favorites.findIndex((f) => f.profileId === profile.id && f.mediaId === media.id);
+    const existingIdx = store.favorites.findIndex((f) => f.profileId === profile!.id && f.mediaId === media.id);
     let isFavorite = false;
     if (existingIdx >= 0) {
       store.favorites.splice(existingIdx, 1);
       isFavorite = false;
     } else {
-      store.favorites.push({ profileId: profile.id, mediaId: media.id, favoritedAt: Date.now() });
+      store.favorites.push({ profileId: profile!.id, mediaId: media.id, favoritedAt: Date.now() });
       isFavorite = true;
     }
     saveStore(store);
@@ -1189,13 +1819,14 @@ async function startServer(): Promise<void> {
   });
 
   app.put('/api/progress/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
-    const profile = req.auth!.activeProfile!;
-    const media = getMediaById(req.params.mediaId);
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const media = findAccountMediaById(account.id, req.params.mediaId, store);
     if (!media) {
       res.status(404).json({ error: 'Title not found.' });
       return;
     }
-    if (!isRatingAllowed(media.maturityRating, profile.maxRating)) {
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
       res.status(403).json({ error: 'Title restricted for this profile.' });
       return;
     }
@@ -1209,16 +1840,15 @@ async function startServer(): Promise<void> {
     const clamped = Math.min(Math.round(rawPos), media.durationSeconds);
     const completed = clamped >= media.durationSeconds - 1;
     const now = Date.now();
-    const store = loadStore();
 
-    const existing = store.progress.find((p) => p.profileId === profile.id && p.mediaId === media.id);
+    const existing = store.progress.find((p) => p.profileId === profile!.id && p.mediaId === media.id);
     if (existing) {
       existing.positionSeconds = completed ? 0 : clamped;
       existing.durationSeconds = media.durationSeconds;
       existing.updatedAt = now;
     } else {
       store.progress.push({
-        profileId: profile.id,
+        profileId: profile!.id,
         mediaId: media.id,
         positionSeconds: completed ? 0 : clamped,
         durationSeconds: media.durationSeconds,
@@ -1227,7 +1857,7 @@ async function startServer(): Promise<void> {
     }
 
     // Record persistent Watch History entry
-    const hist = store.watchHistory.find((h) => h.profileId === profile.id && h.mediaId === media.id);
+    const hist = store.watchHistory.find((h) => h.profileId === profile!.id && h.mediaId === media.id);
     if (hist) {
       hist.lastPositionSeconds = clamped;
       hist.durationSeconds = media.durationSeconds;
@@ -1235,7 +1865,7 @@ async function startServer(): Promise<void> {
       hist.watchedAt = now;
     } else {
       store.watchHistory.push({
-        profileId: profile.id,
+        profileId: profile!.id,
         mediaId: media.id,
         lastPositionSeconds: clamped,
         durationSeconds: media.durationSeconds,
@@ -1250,15 +1880,15 @@ async function startServer(): Promise<void> {
 
   // Watch History endpoints scoped strictly to active profile
   app.get('/api/history', requireActiveProfile, (req: Request, res: Response) => {
-    const profile = req.auth!.activeProfile!;
+    const { account, activeProfile: profile } = req.auth!;
     const store = loadStore();
 
     const entries = store.watchHistory
-      .filter((h) => h.profileId === profile.id)
+      .filter((h) => h.profileId === profile!.id)
       .sort((a, b) => b.watchedAt - a.watchedAt)
       .map((h) => {
-        const media = getMediaById(h.mediaId);
-        if (!media || !isRatingAllowed(media.maturityRating, profile.maxRating)) return null;
+        const media = findAccountMediaById(account.id, h.mediaId, store);
+        if (!media || !isRatingAllowed(media.maturityRating, profile!.maxRating)) return null;
         return {
           mediaId: media.id,
           title: media.title,
@@ -1341,8 +1971,8 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/security/sessions/:sessionId', requireAuth, requireCsrf, (req: Request, res: Response) => {
     const { account, session, activeProfile } = req.auth!;
-    if (activeProfile?.isKids) {
-      res.status(403).json({ error: 'Kids profiles cannot revoke sessions.' });
+    if (activeProfile && (!activeProfile.isPrimary || activeProfile.isKids)) {
+      res.status(403).json({ error: 'Primary household profile required to revoke sessions.' });
       return;
     }
 
@@ -1367,8 +1997,8 @@ async function startServer(): Promise<void> {
 
   app.post('/api/security/password', requireAuth, requireCsrf, (req: Request, res: Response) => {
     const { account, session, activeProfile } = req.auth!;
-    if (activeProfile?.isKids) {
-      res.status(403).json({ error: 'Kids profiles cannot change account credentials.' });
+    if (activeProfile && (!activeProfile.isPrimary || activeProfile.isKids)) {
+      res.status(403).json({ error: 'Primary household profile required to change account password.' });
       return;
     }
     if (account.isDemo) {
@@ -1409,6 +2039,177 @@ async function startServer(): Promise<void> {
     saveStore(store);
 
     res.json({ ok: true, csrfToken: newCsrf });
+  });
+
+  // User Issues & Feedback (Viewers report issues/feedback & read admin replies; Primary Admin triages & resolves)
+  const ALLOWED_ISSUE_CATEGORIES: IssueCategory[] = ['playback', 'subtitles_audio', 'catalog', 'account', 'feedback'];
+  const ALLOWED_ISSUE_STATUSES: IssueStatus[] = ['open', 'in_progress', 'resolved'];
+
+  const summarizeIssueCounts = (issues: UserIssueRecord[]) => ({
+    open: issues.filter((i) => i.status === 'open').length,
+    inProgress: issues.filter((i) => i.status === 'in_progress').length,
+    resolved: issues.filter((i) => i.status === 'resolved').length,
+    total: issues.length,
+  });
+
+  app.get('/api/issues', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const visible = store.userIssues
+      .filter((issue) => issue.accountId === account.id && (activeProfile!.isPrimary || issue.profileId === activeProfile!.id))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    res.json({
+      issues: visible,
+      counts: summarizeIssueCounts(visible),
+    });
+  });
+
+  app.post('/api/issues', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const rawCategory = typeof req.body?.category === 'string' ? req.body.category.trim() : 'feedback';
+    const category: IssueCategory = ALLOWED_ISSUE_CATEGORIES.includes(rawCategory as IssueCategory)
+      ? (rawCategory as IssueCategory)
+      : 'feedback';
+    const subject = sanitizeDisplayText(req.body?.subject, 120);
+    const message = sanitizeDisplayText(req.body?.message, 1500);
+
+    if (subject.length < 3) {
+      res.status(400).json({ error: 'Please enter a short subject (at least 3 characters).' });
+      return;
+    }
+    if (message.length < 8) {
+      res.status(400).json({ error: 'Please describe the issue or feedback (at least 8 characters).' });
+      return;
+    }
+
+    const store = loadStore();
+    let mediaId: string | null = null;
+    let mediaTitle: string | null = null;
+    const requestedMediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    if (requestedMediaId) {
+      const media = findAnyAccountMediaById(account.id, requestedMediaId, store);
+      if (media && isRatingAllowed(media.maturityRating, activeProfile!.maxRating)) {
+        mediaId = media.id;
+        mediaTitle = media.title;
+      }
+    }
+
+    const now = Date.now();
+    const issue: UserIssueRecord = {
+      id: crypto.randomUUID(),
+      accountId: account.id,
+      profileId: activeProfile!.id,
+      profileName: activeProfile!.name,
+      mediaId,
+      mediaTitle,
+      category,
+      subject,
+      message,
+      status: 'open',
+      adminReply: '',
+      resolvedByProfileName: null,
+      createdAt: now,
+      updatedAt: now,
+      resolvedAt: null,
+    };
+
+    store.userIssues.unshift(issue);
+    appendAuditLog(
+      store,
+      account.id,
+      'ISSUE_REPORTED',
+      `Profile "${activeProfile!.name}" submitted ${category} issue "${subject}".`
+    );
+    saveStore(store);
+
+    res.status(201).json({ issue });
+  });
+
+  app.get('/api/admin/issues', requireAdmin, (req: Request, res: Response) => {
+    const accountId = req.auth!.account.id;
+    const store = loadStore();
+    const statusFilter = typeof req.query.status === 'string' ? req.query.status.trim() : 'all';
+    const search = typeof req.query.q === 'string' ? sanitizeDisplayText(req.query.q, 80).toLowerCase() : '';
+
+    const allAccountIssues = store.userIssues.filter((i) => i.accountId === accountId);
+    const counts = summarizeIssueCounts(allAccountIssues);
+
+    const statusPriority: Record<IssueStatus, number> = { open: 0, in_progress: 1, resolved: 2 };
+    const filtered = allAccountIssues
+      .filter((issue) => {
+        if (statusFilter !== 'all' && issue.status !== statusFilter) return false;
+        if (search) {
+          const hay = `${issue.subject} ${issue.message} ${issue.profileName} ${issue.mediaTitle ?? ''} ${issue.adminReply}`.toLowerCase();
+          return hay.includes(search);
+        }
+        return true;
+      })
+      .sort((a, b) => statusPriority[a.status] - statusPriority[b.status] || b.updatedAt - a.updatedAt);
+
+    res.json({ issues: filtered, counts });
+  });
+
+  app.patch('/api/admin/issues/:id', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const issue = store.userIssues.find((i) => i.id === req.params.id && i.accountId === account.id);
+    if (!issue) {
+      res.status(404).json({ error: 'Issue report not found.' });
+      return;
+    }
+
+    const rawStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : issue.status;
+    if (!ALLOWED_ISSUE_STATUSES.includes(rawStatus as IssueStatus)) {
+      res.status(400).json({ error: 'Invalid issue status.' });
+      return;
+    }
+
+    const nextStatus = rawStatus as IssueStatus;
+    const nextReply =
+      req.body?.adminReply !== undefined ? sanitizeDisplayText(req.body.adminReply, 1500) : issue.adminReply;
+
+    const now = Date.now();
+    issue.status = nextStatus;
+    issue.adminReply = nextReply;
+    issue.updatedAt = now;
+    if (nextStatus === 'resolved') {
+      issue.resolvedAt = now;
+      issue.resolvedByProfileName = activeProfile!.name;
+    } else {
+      issue.resolvedAt = null;
+      issue.resolvedByProfileName = nextReply ? activeProfile!.name : null;
+    }
+
+    appendAuditLog(
+      store,
+      account.id,
+      'ISSUE_UPDATED',
+      `Admin "${activeProfile!.name}" marked issue "${issue.subject}" as ${nextStatus}.`
+    );
+    saveStore(store);
+
+    res.json({ issue });
+  });
+
+  app.delete('/api/admin/issues/:id', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const target = store.userIssues.find((i) => i.id === req.params.id && i.accountId === account.id);
+    if (!target) {
+      res.status(404).json({ error: 'Issue report not found.' });
+      return;
+    }
+
+    store.userIssues = store.userIssues.filter((i) => i.id !== target.id);
+    appendAuditLog(
+      store,
+      account.id,
+      'ISSUE_DELETED',
+      `Admin "${activeProfile!.name}" deleted issue "${target.subject}".`
+    );
+    saveStore(store);
+    res.json({ ok: true });
   });
 
   app.use('/api', (_req: Request, res: Response) => {

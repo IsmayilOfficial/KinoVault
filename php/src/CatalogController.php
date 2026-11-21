@@ -5,6 +5,10 @@ namespace KinoVault;
 
 final class CatalogController
 {
+    private const ALLOWED_RELEASE_STATUSES = ['new_season', 'new_episode', 'announcement', 'live'];
+    private const ALLOWED_ISSUE_CATEGORIES = ['playback', 'subtitles_audio', 'catalog', 'account', 'feedback'];
+    private const ALLOWED_ISSUE_STATUSES = ['open', 'in_progress', 'resolved'];
+
     private static function allowedRatings(string $maxRating): array
     {
         return array_keys(array_filter(
@@ -13,25 +17,62 @@ final class CatalogController
         ));
     }
 
-    public static function searchAndBrowse(
+    public static function getFacetOptions(string $maxRating): array
+    {
+        $pdo = Database::connection();
+        $allowedRatings = self::allowedRatings($maxRating);
+        $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
+
+        $countryStmt = $pdo->prepare(
+            "SELECT DISTINCT country FROM media_items WHERE maturity_rating IN ({$ratingPlaceholders}) AND country <> '' ORDER BY country ASC"
+        );
+        $countryStmt->execute($allowedRatings);
+        $countries = $countryStmt->fetchAll(\PDO::FETCH_COLUMN) ?: [];
+
+        $yearStmt = $pdo->prepare(
+            "SELECT DISTINCT release_year FROM media_items WHERE maturity_rating IN ({$ratingPlaceholders}) ORDER BY release_year DESC"
+        );
+        $yearStmt->execute($allowedRatings);
+        $years = array_map('intval', $yearStmt->fetchAll(\PDO::FETCH_COLUMN) ?: []);
+
+        $genreStmt = $pdo->query('SELECT name FROM genres ORDER BY name ASC');
+        $genres = $genreStmt ? ($genreStmt->fetchAll(\PDO::FETCH_COLUMN) ?: []) : [];
+
+        return [
+            'countries' => $countries,
+            'years' => $years,
+            'genres' => $genres,
+        ];
+    }
+
+    public static function browseWithPagination(
         string $maxRating,
-        string $genre = 'All Titles',
-        string $mediaType = 'all',
-        string $query = '',
+        array $filters = [],
         ?string $profileId = null
     ): array {
         $pdo = Database::connection();
         $allowedRatings = self::allowedRatings($maxRating);
         $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
 
+        $genre = trim((string)($filters['genre'] ?? 'All Titles'));
+        $mediaType = trim((string)($filters['type'] ?? 'all'));
+        $country = trim((string)($filters['country'] ?? 'all'));
+        $year = trim((string)($filters['year'] ?? 'all'));
+        $status = trim((string)($filters['status'] ?? 'all'));
+        $sort = trim((string)($filters['sort'] ?? 'featured'));
+        $query = (string)($filters['q'] ?? '');
+        $page = max(1, (int)($filters['page'] ?? 1));
+        $limit = max(1, min(60, (int)($filters['limit'] ?? 6)));
+        $offset = ($page - 1) * $limit;
+
         $selectParams = [];
         $joinParams = [];
         $whereParams = $allowedRatings;
 
-        $where = [
-            'm.is_upcoming = 0',
-            "m.maturity_rating IN ({$ratingPlaceholders})",
-        ];
+        $includeUpcoming = ($status === 'upcoming' || $status === 'announcement');
+        $where = $includeUpcoming
+            ? ["m.maturity_rating IN ({$ratingPlaceholders})"]
+            : ['m.is_upcoming = 0', "m.maturity_rating IN ({$ratingPlaceholders})"];
         $joins = [];
         $selectScore = 'm.is_featured AS relevance_score';
 
@@ -51,47 +92,118 @@ final class CatalogController
             $whereParams[] = $mediaType;
         }
 
+        if ($country !== '' && $country !== 'all') {
+            $where[] = 'm.country = ?';
+            $whereParams[] = mb_substr($country, 0, 64);
+        }
+
+        if ($year === 'older') {
+            $where[] = 'm.release_year <= 2023';
+        } elseif ($year !== '' && $year !== 'all' && ctype_digit($year)) {
+            $where[] = 'm.release_year = ?';
+            $whereParams[] = (int)$year;
+        }
+
+        if ($status === 'upcoming') {
+            $where[] = 'm.is_upcoming = 1';
+        } elseif (in_array($status, self::ALLOWED_RELEASE_STATUSES, true)) {
+            $where[] = 'm.release_status = ?';
+            $whereParams[] = $status;
+        }
+
         if ($genre !== '' && $genre !== 'All Titles') {
             $joins[] = 'INNER JOIN media_genres mg ON mg.media_id = m.id INNER JOIN genres g ON g.id = mg.genre_id';
             $where[] = 'g.name = ?';
             $whereParams[] = $genre;
         }
 
+        $hasSearch = false;
         $cleanQuery = trim($query);
         if ($cleanQuery !== '') {
-            // Efficient FULLTEXT boolean/natural relevance search across indexed CMS columns
-            $booleanTerms = implode(' ', array_map(
-                static fn(string $t): string => '+' . preg_replace('/[^\p{L}\p{N}_-]/u', '', $t) . '*',
-                array_filter(preg_split('/\s+/', mb_substr($cleanQuery, 0, 80)) ?: [])
-            ));
+            $cleanTokens = [];
+            foreach (preg_split('/\s+/', mb_substr($cleanQuery, 0, 80)) ?: [] as $t) {
+                $sanitized = trim((string)preg_replace('/[^\p{L}\p{N}_-]/u', '', $t), '+-');
+                if ($sanitized !== '') {
+                    $cleanTokens[] = '+' . $sanitized . '*';
+                }
+            }
+            $booleanTerms = implode(' ', $cleanTokens);
 
             if ($booleanTerms !== '') {
-                $selectScore = 'MATCH(m.title, m.director, m.cast_list, m.synopsis) AGAINST(? IN BOOLEAN MODE) AS relevance_score';
+                $hasSearch = true;
+                $selectScore = 'MATCH(m.title, m.director, m.cast_list, m.country, m.synopsis) AGAINST(? IN BOOLEAN MODE) AS relevance_score';
                 $selectParams[] = $booleanTerms;
-                $where[] = 'MATCH(m.title, m.director, m.cast_list, m.synopsis) AGAINST(? IN BOOLEAN MODE)';
+                $where[] = 'MATCH(m.title, m.director, m.cast_list, m.country, m.synopsis) AGAINST(? IN BOOLEAN MODE)';
                 $whereParams[] = $booleanTerms;
             }
         }
 
+        // Strict allowlisted ORDER BY clauses to avoid any dynamic SQL injection
+        $orderBy = match ($sort) {
+            'popular' => 'm.popularity_score DESC, m.view_count DESC, m.release_year DESC',
+            'newest' => 'm.release_year DESC, m.popularity_score DESC',
+            'title' => 'm.title ASC',
+            default => $hasSearch
+                ? 'relevance_score DESC, m.popularity_score DESC, m.release_year DESC'
+                : 'm.is_featured DESC, m.popularity_score DESC, m.release_year DESC',
+        };
+        if ($hasSearch && $sort !== 'featured') {
+            $orderBy = 'relevance_score DESC, ' . $orderBy;
+        }
+
         $joinSql = implode(' ', $joins);
         $whereSql = implode(' AND ', $where);
-        $params = array_merge($selectParams, $joinParams, $whereParams);
 
-        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis,
-                       m.director, m.cast_list, m.release_year, m.duration_label, m.duration_seconds,
+        $countSql = "SELECT COUNT(DISTINCT m.id) FROM media_items m {$joinSql} WHERE {$whereSql}";
+        $countStmt = $pdo->prepare($countSql);
+        $countStmt->execute(array_merge($joinParams, $whereParams));
+        $totalCount = (int)$countStmt->fetchColumn();
+
+        $sql = "SELECT DISTINCT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
+                       m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
                        m.maturity_rating, m.quality, m.audio_format, m.audio_tracks_json, m.subtitle_tracks_json,
-                       m.backdrop_url, m.is_featured, m.trending_rank, m.view_count, m.popularity_score,
-                       m.is_upcoming, m.release_date_label,
+                       m.backdrop_url, m.is_featured, m.is_custom, m.trending_rank, m.view_count, m.popularity_score,
+                       m.is_upcoming, m.release_date_label, m.release_status,
                        {$watchlistSelect}, {$favoriteSelect}, {$selectScore}
                 FROM media_items m
                 {$joinSql}
                 WHERE {$whereSql}
-                ORDER BY relevance_score DESC, m.release_year DESC
-                LIMIT 60";
+                ORDER BY {$orderBy}
+                LIMIT ? OFFSET ?";
 
+        $params = array_merge($selectParams, $joinParams, $whereParams, [$limit, $offset]);
         $stmt = $pdo->prepare($sql);
         $stmt->execute($params);
-        return $stmt->fetchAll();
+        $items = $stmt->fetchAll();
+
+        return [
+            'items' => $items,
+            'total_count' => $totalCount,
+            'page' => $page,
+            'page_size' => $limit,
+            'has_more' => ($offset + count($items)) < $totalCount,
+        ];
+    }
+
+    public static function searchAndBrowse(
+        string $maxRating,
+        string $genre = 'All Titles',
+        string $mediaType = 'all',
+        string $query = '',
+        ?string $profileId = null
+    ): array {
+        $result = self::browseWithPagination(
+            $maxRating,
+            [
+                'genre' => $genre,
+                'type' => $mediaType,
+                'q' => $query,
+                'page' => 1,
+                'limit' => 60,
+            ],
+            $profileId
+        );
+        return $result['items'];
     }
 
     public static function getPopular(string $maxRating, ?string $profileId = null): array
@@ -116,11 +228,11 @@ final class CatalogController
 
         $params = array_merge($params, $allowedRatings);
 
-        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis,
-                       m.director, m.cast_list, m.release_year, m.duration_label, m.duration_seconds,
+        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
+                       m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
                        m.maturity_rating, m.quality, m.audio_format, m.audio_tracks_json, m.subtitle_tracks_json,
-                       m.backdrop_url, m.is_featured, m.trending_rank, m.view_count, m.popularity_score,
-                       m.is_upcoming, m.release_date_label,
+                       m.backdrop_url, m.is_featured, m.is_custom, m.trending_rank, m.view_count, m.popularity_score,
+                       m.is_upcoming, m.release_date_label, m.release_status,
                        {$watchlistSelect}, {$favoriteSelect}
                 FROM media_items m
                 {$joins}
@@ -157,11 +269,11 @@ final class CatalogController
 
         $params = array_merge($params, $allowedRatings);
 
-        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis,
-                       m.director, m.cast_list, m.release_year, m.duration_label, m.duration_seconds,
+        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
+                       m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
                        m.maturity_rating, m.quality, m.audio_format, m.audio_tracks_json, m.subtitle_tracks_json,
-                       m.backdrop_url, m.is_featured, m.trending_rank, m.view_count, m.popularity_score,
-                       m.is_upcoming, m.release_date_label,
+                       m.backdrop_url, m.is_featured, m.is_custom, m.trending_rank, m.view_count, m.popularity_score,
+                       m.is_upcoming, m.release_date_label, m.release_status,
                        {$watchlistSelect}, {$favoriteSelect}
                 FROM media_items m
                 {$joins}
@@ -198,11 +310,11 @@ final class CatalogController
 
         $params = array_merge($params, $allowedRatings);
 
-        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis,
-                       m.director, m.cast_list, m.release_year, m.duration_label, m.duration_seconds,
+        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
+                       m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
                        m.maturity_rating, m.quality, m.audio_format, m.audio_tracks_json, m.subtitle_tracks_json,
-                       m.backdrop_url, m.is_featured, m.trending_rank, m.view_count, m.popularity_score,
-                       m.is_upcoming, m.release_date_label,
+                       m.backdrop_url, m.is_featured, m.is_custom, m.trending_rank, m.view_count, m.popularity_score,
+                       m.is_upcoming, m.release_date_label, m.release_status,
                        {$watchlistSelect}, {$favoriteSelect}
                 FROM media_items m
                 {$joins}
@@ -326,5 +438,355 @@ final class CatalogController
             'audio_tracks' => $audioTracks,
             'subtitle_tracks' => $subtitleTracks,
         ];
+    }
+
+    public static function createMedia(
+        string $userId,
+        array $profile,
+        array $input,
+        array $uploadedVideo = [],
+        string $mediaRoot = ''
+    ): array {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+
+        $title = trim(strip_tags((string)($input['title'] ?? '')));
+        $tagline = trim(strip_tags((string)($input['tagline'] ?? '')));
+        $synopsis = trim(strip_tags((string)($input['synopsis'] ?? '')));
+        $explanation = trim(strip_tags((string)($input['explanation'] ?? '')));
+        $director = trim(strip_tags((string)($input['director'] ?? 'In-House Studio'))) ?: 'In-House Studio';
+        $castList = trim(strip_tags((string)($input['cast_list'] ?? 'Studio Ensemble'))) ?: 'Studio Ensemble';
+
+        if (mb_strlen($title) < 2 || mb_strlen($synopsis) < 10 || mb_strlen($explanation) < 10) {
+            return [
+                'ok' => false,
+                'status' => 400,
+                'error' => 'Title, synopsis (10+ chars), and video explanation (10+ chars) are required.',
+            ];
+        }
+
+        $mediaType = ($input['media_type'] ?? 'movie') === 'show' ? 'show' : 'movie';
+        $seasonsLabel = $mediaType === 'show'
+            ? (trim(strip_tags((string)($input['seasons_label'] ?? '1 Season'))) ?: '1 Season')
+            : null;
+        $year = max(1920, min(2035, (int)($input['release_year'] ?? date('Y'))));
+        $country = trim(strip_tags((string)($input['country'] ?? 'United States'))) ?: 'United States';
+        $isUpcoming = !empty($input['is_upcoming']) ? 1 : 0;
+        $releaseDateLabel = $isUpcoming === 1
+            ? (trim(strip_tags((string)($input['release_date_label'] ?? 'Coming Soon'))) ?: 'Coming Soon')
+            : null;
+        $rawStatus = trim((string)($input['release_status'] ?? ''));
+        $releaseStatus = $isUpcoming === 1
+            ? 'announcement'
+            : (in_array($rawStatus, self::ALLOWED_RELEASE_STATUSES, true) ? $rawStatus : null);
+
+        $durationSeconds = $isUpcoming === 1 ? 0 : max(5, min(36000, (int)($input['duration_seconds'] ?? 24)));
+        $durationLabel = trim(strip_tags((string)($input['duration_label'] ?? ($isUpcoming === 1 ? 'TBA' : "{$durationSeconds}s"))));
+
+        $maturityRating = (string)($input['maturity_rating'] ?? 'PG-13');
+        if (!array_key_exists($maturityRating, Security::MATURITY_ORDER)) {
+            $maturityRating = 'PG-13';
+        }
+        $quality = ($input['quality'] ?? '4K HDR') === '1080p HD' ? '1080p HD' : '4K HDR';
+        $audioFormat = ($input['audio_format'] ?? 'Dolby Atmos') === '5.1 Surround' ? '5.1 Surround' : 'Dolby Atmos';
+        $rawBackdrop = trim((string)($input['backdrop_url'] ?? ''));
+        $backdropUrl = '/assets/default-cinema.jpg';
+        if ($rawBackdrop !== '') {
+            $checkedBackdrop = Security::validateCoverBackdropUrl($rawBackdrop);
+            if ($checkedBackdrop === null) {
+                return ['ok' => false, 'status' => 400, 'error' => 'Cover image URL must be a valid https:// link or /assets/ path.'];
+            }
+            $backdropUrl = $checkedBackdrop;
+        }
+
+        $mediaFilename = null;
+        if ($isUpcoming === 0) {
+            if (!empty($uploadedVideo['tmp_name']) && is_uploaded_file((string)$uploadedVideo['tmp_name'])) {
+                if ((int)($uploadedVideo['size'] ?? 0) > 50 * 1024 * 1024) {
+                    return ['ok' => false, 'status' => 400, 'error' => 'Uploaded video exceeds 50MB limit.'];
+                }
+                $finfo = new \finfo(FILEINFO_MIME_TYPE);
+                $mime = $finfo->file((string)$uploadedVideo['tmp_name']);
+                if (!in_array($mime, ['video/mp4', 'video/webm'], true)) {
+                    return ['ok' => false, 'status' => 400, 'error' => 'Only MP4 or WebM videos are allowed.'];
+                }
+                if ($mediaRoot === '' || (!is_dir($mediaRoot) && !mkdir($mediaRoot, 0755, true))) {
+                    return ['ok' => false, 'status' => 500, 'error' => 'Media storage directory unavailable.'];
+                }
+                $realRoot = realpath($mediaRoot);
+                if ($realRoot === false) {
+                    return ['ok' => false, 'status' => 500, 'error' => 'Media root path invalid.'];
+                }
+                $ext = $mime === 'video/webm' ? '.webm' : '.mp4';
+                $mediaFilename = 'custom-' . bin2hex(random_bytes(8)) . $ext;
+                if (!move_uploaded_file((string)$uploadedVideo['tmp_name'], $realRoot . DIRECTORY_SEPARATOR . $mediaFilename)) {
+                    return ['ok' => false, 'status' => 500, 'error' => 'Failed to store uploaded video file.'];
+                }
+            } else {
+                $candidate = basename(trim((string)($input['media_filename'] ?? '')));
+                if (
+                    $candidate === '' ||
+                    !preg_match('/\.(mp4|webm)$/i', $candidate) ||
+                    Security::resolveSafeMediaPath($mediaRoot, $candidate) === null
+                ) {
+                    return ['ok' => false, 'status' => 400, 'error' => 'Upload an MP4/WebM file or select an existing video filename.'];
+                }
+                $mediaFilename = $candidate;
+            }
+        }
+
+        $audioTracksJson = json_encode([
+            ['code' => 'en', 'label' => 'English [Original]', 'channel_format' => $audioFormat],
+            ['code' => 'es', 'label' => 'Español', 'channel_format' => '5.1 Surround'],
+        ]);
+        $subtitleTracksJson = json_encode([
+            ['code' => 'en-cc', 'label' => 'English [CC]'],
+            ['code' => 'es', 'label' => 'Español'],
+        ]);
+
+        $isFeatured = (!empty($input['is_featured']) && $isUpcoming === 0) ? 1 : 0;
+        $popularityScore = !empty($input['high_popularity']) ? 92 : 76;
+        $viewCount = $popularityScore >= 85 ? 115000 : 25000;
+        $mediaId = 'custom-' . bin2hex(random_bytes(6));
+
+        $pdo = Database::connection();
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'INSERT INTO media_items
+                 (id, media_type, seasons_label, title, tagline, synopsis, explanation, director, cast_list,
+                  release_year, country, duration_label, duration_seconds, maturity_rating, quality, audio_format,
+                  audio_tracks_json, subtitle_tracks_json, backdrop_url, media_filename, is_featured,
+                  is_custom, view_count, popularity_score, is_upcoming, release_date_label, release_status)
+                 VALUES
+                 (:id, :type, :seasons, :title, :tagline, :synopsis, :explanation, :director, :cast,
+                  :year, :country, :dur_label, :dur_sec, :rating, :quality, :audio_fmt,
+                  :audio_json, :sub_json, :backdrop, :filename, :featured,
+                  1, :views, :pop, :upcoming, :rel_label, :rel_status)'
+            )->execute([
+                ':id' => $mediaId,
+                ':type' => $mediaType,
+                ':seasons' => $seasonsLabel,
+                ':title' => mb_substr($title, 0, 180),
+                ':tagline' => mb_substr($tagline ?: $title, 0, 255),
+                ':synopsis' => $synopsis,
+                ':explanation' => $explanation,
+                ':director' => mb_substr($director, 0, 120),
+                ':cast' => mb_substr($castList, 0, 512),
+                ':year' => $year,
+                ':country' => mb_substr($country, 0, 64),
+                ':dur_label' => mb_substr($durationLabel, 0, 32),
+                ':dur_sec' => $durationSeconds,
+                ':rating' => $maturityRating,
+                ':quality' => $quality,
+                ':audio_fmt' => $audioFormat,
+                ':audio_json' => $audioTracksJson,
+                ':sub_json' => $subtitleTracksJson,
+                ':backdrop' => mb_substr($backdropUrl, 0, 512),
+                ':filename' => $mediaFilename,
+                ':featured' => $isFeatured,
+                ':views' => $viewCount,
+                ':pop' => $popularityScore,
+                ':upcoming' => $isUpcoming,
+                ':rel_label' => $releaseDateLabel,
+                ':rel_status' => $releaseStatus,
+            ]);
+
+            $genreName = trim(strip_tags((string)($input['genre'] ?? 'Drama'))) ?: 'Drama';
+            $pdo->prepare('INSERT IGNORE INTO genres (name) VALUES (:g)')->execute([':g' => mb_substr($genreName, 0, 48)]);
+            $genreStmt = $pdo->prepare('SELECT id FROM genres WHERE name = :g LIMIT 1');
+            $genreStmt->execute([':g' => mb_substr($genreName, 0, 48)]);
+            $genreId = $genreStmt->fetchColumn();
+            if ($genreId !== false) {
+                $pdo->prepare('INSERT IGNORE INTO media_genres (media_id, genre_id) VALUES (:mid, :gid)')
+                    ->execute([':mid' => $mediaId, ':gid' => (int)$genreId]);
+            }
+
+            $pdo->prepare(
+                'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+                 VALUES (:id, :uid, :ev, :detail, :ip)'
+            )->execute([
+                ':id' => bin2hex(random_bytes(16)),
+                ':uid' => $userId,
+                ':ev' => 'MEDIA_ADDED',
+                ':detail' => mb_substr("Published \"{$title}\" ({$maturityRating}).", 0, 255),
+                ':ip' => Security::clientIpHash(),
+            ]);
+
+            $pdo->commit();
+            return ['ok' => true, 'status' => 201, 'media_id' => $mediaId];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to save media entry.'];
+        }
+    }
+
+    public static function deleteCustomMedia(string $userId, array $profile, string $mediaId, string $mediaRoot = ''): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media || empty($media['is_custom'])) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Custom media item not found.'];
+        }
+
+        $pdo = Database::connection();
+        $pdo->prepare('DELETE FROM media_items WHERE id = :id AND is_custom = 1')->execute([':id' => $mediaId]);
+
+        if (!empty($media['media_filename']) && str_starts_with((string)$media['media_filename'], 'custom-') && $mediaRoot !== '') {
+            $safePath = Security::resolveSafeMediaPath($mediaRoot, (string)$media['media_filename']);
+            if ($safePath !== null && is_file($safePath)) {
+                @unlink($safePath);
+            }
+        }
+
+        $pdo->prepare(
+            'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+             VALUES (:id, :uid, :ev, :detail, :ip)'
+        )->execute([
+            ':id' => bin2hex(random_bytes(16)),
+            ':uid' => $userId,
+            ':ev' => 'MEDIA_DELETED',
+            ':detail' => mb_substr("Deleted custom title \"{$media['title']}\".", 0, 255),
+            ':ip' => Security::clientIpHash(),
+        ]);
+
+        return ['ok' => true, 'status' => 200];
+    }
+
+    public static function listUserIssues(string $userId, array $profile, string $statusFilter = 'all'): array
+    {
+        $pdo = Database::connection();
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        $where = ['user_id = ?'];
+        $params = [$userId];
+
+        if (!$isAdmin) {
+            $where[] = 'profile_id = ?';
+            $params[] = (string)$profile['id'];
+        }
+        if ($statusFilter !== 'all' && in_array($statusFilter, self::ALLOWED_ISSUE_STATUSES, true)) {
+            $where[] = 'status = ?';
+            $params[] = $statusFilter;
+        }
+
+        $sql = 'SELECT * FROM user_issues WHERE ' . implode(' AND ', $where)
+            . " ORDER BY FIELD(status, 'open', 'in_progress', 'resolved'), updated_at DESC, created_at DESC LIMIT 100";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    public static function submitUserIssue(string $userId, array $profile, array $input): array
+    {
+        $category = (string)($input['category'] ?? 'feedback');
+        if (!in_array($category, self::ALLOWED_ISSUE_CATEGORIES, true)) {
+            $category = 'feedback';
+        }
+        $subject = trim(strip_tags((string)($input['subject'] ?? '')));
+        $message = trim(strip_tags((string)($input['message'] ?? '')));
+
+        if (mb_strlen($subject) < 3 || mb_strlen($subject) > 120) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Subject must be between 3 and 120 characters.'];
+        }
+        if (mb_strlen($message) < 8 || mb_strlen($message) > 1500) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Please describe the issue or feedback (8-1500 characters).'];
+        }
+
+        $mediaId = null;
+        $mediaTitle = null;
+        $candidateMedia = trim((string)($input['media_id'] ?? ''));
+        if ($candidateMedia !== '') {
+            $media = self::findById($candidateMedia);
+            if ($media && Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+                $mediaId = (string)$media['id'];
+                $mediaTitle = (string)$media['title'];
+            }
+        }
+
+        $pdo = Database::connection();
+        $issueId = bin2hex(random_bytes(16));
+        $pdo->prepare(
+            'INSERT INTO user_issues
+             (id, user_id, profile_id, profile_name, media_id, media_title, category, subject, message, status)
+             VALUES (:id, :uid, :pid, :pname, :mid, :mtitle, :cat, :subj, :msg, \'open\')'
+        )->execute([
+            ':id' => $issueId,
+            ':uid' => $userId,
+            ':pid' => (string)$profile['id'],
+            ':pname' => mb_substr((string)$profile['name'], 0, 32),
+            ':mid' => $mediaId,
+            ':mtitle' => $mediaTitle !== null ? mb_substr($mediaTitle, 0, 180) : null,
+            ':cat' => $category,
+            ':subj' => $subject,
+            ':msg' => $message,
+        ]);
+
+        $pdo->prepare(
+            'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+             VALUES (:id, :uid, :ev, :detail, :ip)'
+        )->execute([
+            ':id' => bin2hex(random_bytes(16)),
+            ':uid' => $userId,
+            ':ev' => 'ISSUE_REPORTED',
+            ':detail' => mb_substr("Profile \"{$profile['name']}\" submitted issue \"{$subject}\".", 0, 255),
+            ':ip' => Security::clientIpHash(),
+        ]);
+
+        return ['ok' => true, 'status' => 201, 'issue_id' => $issueId];
+    }
+
+    public static function resolveUserIssue(string $userId, array $profile, array $input): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $issueId = trim((string)($input['issue_id'] ?? ''));
+        $status = trim((string)($input['status'] ?? 'resolved'));
+        if ($issueId === '' || !in_array($status, self::ALLOWED_ISSUE_STATUSES, true)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Valid issue ID and status are required.'];
+        }
+        $adminReply = mb_substr(trim(strip_tags((string)($input['admin_reply'] ?? ''))), 0, 1500);
+
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT id, subject FROM user_issues WHERE id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute([$issueId, $userId]);
+        $existing = $stmt->fetch();
+        if (!$existing) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Issue report not found.'];
+        }
+
+        $resolvedAt = $status === 'resolved' ? date('Y-m-d H:i:s') : null;
+        $resolver = ($status === 'resolved' || $adminReply !== '') ? (string)$profile['name'] : null;
+
+        $pdo->prepare(
+            'UPDATE user_issues
+             SET status = :status, admin_reply = :reply, resolved_by_name = :resolver, resolved_at = :res_at
+             WHERE id = :id AND user_id = :uid'
+        )->execute([
+            ':status' => $status,
+            ':reply' => $adminReply,
+            ':resolver' => $resolver,
+            ':res_at' => $resolvedAt,
+            ':id' => $issueId,
+            ':uid' => $userId,
+        ]);
+
+        $pdo->prepare(
+            'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+             VALUES (:id, :uid, :ev, :detail, :ip)'
+        )->execute([
+            ':id' => bin2hex(random_bytes(16)),
+            ':uid' => $userId,
+            ':ev' => 'ISSUE_UPDATED',
+            ':detail' => mb_substr("Admin \"{$profile['name']}\" marked issue \"{$existing['subject']}\" as {$status}.", 0, 255),
+            ':ip' => Security::clientIpHash(),
+        ]);
+
+        return ['ok' => true, 'status' => 200];
     }
 }

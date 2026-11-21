@@ -7,4 +7,6 @@ coverage/
 .env*
 !.env.example
 server/data/
+server/covers/
 php/media/
+public/assets/aistudio/

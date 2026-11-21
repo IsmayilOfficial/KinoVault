@@ -27,6 +27,14 @@ $wantsJson = static function (): bool {
     return str_contains($accept, 'application/json');
 };
 
+// Backend health probe for Navbar connection monitor
+if ($action === 'health' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    echo json_encode(['ok' => true]);
+    exit;
+}
+
 // Protected video streaming endpoint
 if ($action === 'stream') {
     if (!$userId || !$profileId) {
@@ -92,8 +100,55 @@ if ($action === 'popular' && $_SERVER['REQUEST_METHOD'] === 'GET') {
     exit;
 }
 
+// JSON endpoint for paginated multi-facet catalog browse
+if ($action === 'catalog' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    header('Content-Type: application/json; charset=utf-8');
+    $active = ($userId && $profileId) ? ProfileController::getActiveProfile($userId, $profileId) : null;
+    if (!$active) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $result = CatalogController::browseWithPagination(
+        $active['max_rating'],
+        [
+            'genre' => (string)($_GET['genre'] ?? 'All Titles'),
+            'type' => (string)($_GET['type'] ?? 'all'),
+            'country' => (string)($_GET['country'] ?? 'all'),
+            'year' => (string)($_GET['year'] ?? 'all'),
+            'status' => (string)($_GET['status'] ?? 'all'),
+            'sort' => (string)($_GET['sort'] ?? 'featured'),
+            'q' => (string)($_GET['q'] ?? ''),
+            'page' => (int)($_GET['page'] ?? 1),
+            'limit' => (int)($_GET['limit'] ?? 6),
+        ],
+        $profileId
+    );
+    $facets = CatalogController::getFacetOptions($active['max_rating']);
+    echo json_encode([
+        'genres' => array_merge(['All Titles'], $facets['genres']),
+        'countries' => $facets['countries'],
+        'years' => $facets['years'],
+        'items' => $result['items'],
+        'total_count' => $result['total_count'],
+        'page' => $result['page'],
+        'page_size' => $result['page_size'],
+        'has_more' => $result['has_more'],
+    ]);
+    exit;
+}
+
 $flashError = '';
 $flashSuccess = '';
+if (($_GET['published'] ?? '') === '1') {
+    $flashSuccess = 'Title and video explanation published to KinoVault catalog.';
+} elseif (($_GET['deleted'] ?? '') === '1') {
+    $flashSuccess = 'Custom title removed from KinoVault catalog.';
+} elseif (($_GET['issue_submitted'] ?? '') === '1') {
+    $flashSuccess = 'Issue report submitted to your household admin.';
+} elseif (($_GET['issue_updated'] ?? '') === '1') {
+    $flashSuccess = 'Issue ticket reply and status updated.';
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!Security::verifyCsrf($_POST['csrf_token'] ?? null)) {
@@ -176,27 +231,135 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to update My List.';
+    } elseif ($action === 'admin_create_media' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::createMedia(
+            $userId,
+            $active,
+            $_POST,
+            is_array($_FILES['video_file'] ?? null) ? $_FILES['video_file'] : [],
+            $mediaRoot
+        );
+        if ($res['ok']) {
+            header('Location: /?action=home&published=1');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to publish title.';
+    } elseif ($action === 'admin_delete_media' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::deleteCustomMedia(
+            $userId,
+            $active,
+            (string)($_POST['media_id'] ?? ''),
+            $mediaRoot
+        );
+        if ($res['ok']) {
+            header('Location: /?action=home&deleted=1');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to delete custom title.';
+    } elseif ($action === 'submit_issue' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::submitUserIssue($userId, $active, $_POST);
+        if ($res['ok']) {
+            header('Location: /?action=home&issue_submitted=1#support-issues');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to submit issue report.';
+    } elseif ($action === 'admin_resolve_issue' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::resolveUserIssue($userId, $active, $_POST);
+        if ($res['ok']) {
+            header('Location: /?action=home&issue_updated=1#admin-issues');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to update issue ticket.';
     }
 }
 
 $activeProfile = ($userId && $profileId) ? ProfileController::getActiveProfile($userId, $profileId) : null;
 $genre = (string)($_GET['genre'] ?? 'All Titles');
 $mediaType = (string)($_GET['type'] ?? 'all');
+$countryFilter = (string)($_GET['country'] ?? 'all');
+$yearFilter = (string)($_GET['year'] ?? 'all');
+$statusFilter = (string)($_GET['status'] ?? 'all');
+$sortFilter = (string)($_GET['sort'] ?? 'featured');
 $searchQuery = (string)($_GET['q'] ?? '');
-$isFiltering = trim($searchQuery) !== '' || $mediaType !== 'all' || ($genre !== '' && $genre !== 'All Titles');
+$browsePage = max(1, (int)($_GET['page'] ?? 1));
+$browseLimit = max(6, min(48, (int)($_GET['limit'] ?? 6)));
 
-$catalog = $activeProfile
-    ? CatalogController::searchAndBrowse($activeProfile['max_rating'], $genre, $mediaType, $searchQuery, $profileId)
-    : [];
-$popular = ($activeProfile && !$isFiltering)
+$isBrowseMode = $action === 'browse'
+    || trim($searchQuery) !== ''
+    || $mediaType !== 'all'
+    || ($genre !== '' && $genre !== 'All Titles')
+    || ($countryFilter !== '' && $countryFilter !== 'all')
+    || ($yearFilter !== '' && $yearFilter !== 'all')
+    || ($statusFilter !== '' && $statusFilter !== 'all')
+    || ($sortFilter !== '' && $sortFilter !== 'featured');
+
+$facets = $activeProfile ? CatalogController::getFacetOptions($activeProfile['max_rating']) : ['countries' => [], 'years' => [], 'genres' => []];
+$browseResult = $activeProfile
+    ? ($isBrowseMode
+        ? CatalogController::browseWithPagination(
+            $activeProfile['max_rating'],
+            [
+                'genre' => $genre,
+                'type' => $mediaType,
+                'country' => $countryFilter,
+                'year' => $yearFilter,
+                'status' => $statusFilter,
+                'sort' => $sortFilter,
+                'q' => $searchQuery,
+                'page' => $browsePage,
+                'limit' => $browseLimit,
+            ],
+            $profileId
+        )
+        : [
+            'items' => CatalogController::searchAndBrowse($activeProfile['max_rating'], 'All Titles', 'all', '', $profileId),
+            'total_count' => 0,
+            'page' => 1,
+            'page_size' => 60,
+            'has_more' => false,
+        ])
+    : ['items' => [], 'total_count' => 0, 'page' => 1, 'page_size' => 6, 'has_more' => false];
+
+$catalog = $browseResult['items'];
+$popular = ($activeProfile && !$isBrowseMode)
     ? CatalogController::getPopular($activeProfile['max_rating'], $profileId)
     : [];
-$trending = ($activeProfile && !$isFiltering)
+$trending = ($activeProfile && !$isBrowseMode)
     ? CatalogController::getTrending($activeProfile['max_rating'], $profileId)
     : [];
-$upcoming = ($activeProfile && !$isFiltering)
+$upcoming = ($activeProfile && !$isBrowseMode)
     ? CatalogController::getUpcoming($activeProfile['max_rating'], $profileId)
     : [];
+
+$detailItem = null;
+if ($activeProfile && $action === 'detail' && !empty($_GET['id'])) {
+    $candidate = CatalogController::findById((string)$_GET['id'], $profileId);
+    if ($candidate && Security::isRatingAllowed((string)$candidate['maturity_rating'], (string)$activeProfile['max_rating'])) {
+        $detailItem = $candidate;
+    } else {
+        $flashError = 'Title unavailable or restricted for this profile.';
+    }
+}
 
 $watchItem = null;
 $streamTicket = null;
@@ -224,9 +387,56 @@ if ($activeProfile && $action === 'watch' && !empty($_GET['id'])) {
     }
 }
 
+$issueStatusFilter = (string)($_GET['issue_status'] ?? 'all');
+$userIssues = ($userId && $activeProfile)
+    ? CatalogController::listUserIssues($userId, $activeProfile, $issueStatusFilter)
+    : [];
+
+if ($action === 'issues' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    echo json_encode(['issues' => $userIssues]);
+    exit;
+}
+
 $csrf = Security::e(Security::csrfToken());
 
-$renderCard = static function (array $item, array $profile, string $csrfToken): void {
+$buildBrowseUrl = static function (array $overrides = []) use (
+    $genre,
+    $mediaType,
+    $countryFilter,
+    $yearFilter,
+    $statusFilter,
+    $sortFilter,
+    $searchQuery,
+    $browsePage,
+    $browseLimit
+): string {
+    $params = array_merge([
+        'action' => 'browse',
+        'type' => $mediaType,
+        'genre' => $genre,
+        'country' => $countryFilter,
+        'year' => $yearFilter,
+        'status' => $statusFilter,
+        'sort' => $sortFilter,
+        'q' => $searchQuery,
+        'page' => $browsePage,
+        'limit' => $browseLimit,
+    ], $overrides);
+    $clean = array_filter(
+        $params,
+        static fn($v, $k): bool => $v !== '' && $v !== null && !($k === 'type' && $v === 'all') && !($k === 'genre' && $v === 'All Titles') && !($k === 'country' && $v === 'all') && !($k === 'year' && $v === 'all') && !($k === 'status' && $v === 'all') && !($k === 'sort' && $v === 'featured'),
+        ARRAY_FILTER_USE_BOTH
+    );
+    return '/?' . http_build_query($clean);
+};
+
+$renderCard = static function (array $item, array $profile, string $csrfToken, bool $browseCard = false): void {
     if (!Security::isRatingAllowed((string)$item['maturity_rating'], (string)$profile['max_rating'])) {
         return;
     }
@@ -240,12 +450,34 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
     $isUpcoming = !empty($item['is_upcoming']);
     $isFavorite = !empty($item['is_favorite']);
     $inWatchlist = !empty($item['in_watchlist']);
+    $isCustom = !empty($item['is_custom']);
+    $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
     $releaseLabel = !empty($item['release_date_label']) ? (string)$item['release_date_label'] : 'Soon';
+    $explanation = trim((string)($item['explanation'] ?? ''));
+    $rawStatus = (string)($item['release_status'] ?? '');
+    $statusLabel = match ($rawStatus) {
+        'new_season' => 'New Season',
+        'new_episode' => 'New Episode',
+        'announcement' => 'Announcement',
+        'live' => 'Live',
+        default => '',
+    };
     ?>
-    <article class="card">
+    <article
+      class="card"
+      data-media-id="<?= Security::e((string)$item['id']) ?>"
+      data-upcoming="<?= $isUpcoming ? '1' : '0' ?>"
+      data-watch-url="/?action=watch&amp;id=<?= urlencode((string)$item['id']) ?>"
+      data-detail-url="/?action=detail&amp;id=<?= urlencode((string)$item['id']) ?>"
+    >
       <div class="card-media">
         <?php if (!empty($item['backdrop_url'])): ?>
           <img src="<?= Security::e((string)$item['backdrop_url']) ?>" alt="<?= Security::e((string)$item['title']) ?>" loading="lazy" />
+        <?php endif; ?>
+        <?php if (!$isUpcoming): ?>
+          <a class="card-center-play" href="/?action=watch&amp;id=<?= urlencode((string)$item['id']) ?>" aria-label="Play <?= Security::e((string)$item['title']) ?>">&#9654;</a>
+        <?php else: ?>
+          <a class="card-center-play" href="/?action=detail&amp;id=<?= urlencode((string)$item['id']) ?>" aria-label="Details for <?= Security::e((string)$item['title']) ?>">i</a>
         <?php endif; ?>
         <div class="card-overlay-top">
           <div style="display:flex;gap:6px;align-items:center;">
@@ -254,8 +486,12 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
             <?php elseif (!empty($item['trending_rank'])): ?>
               <span class="badge-rank">#<?= (int)$item['trending_rank'] ?></span>
             <?php endif; ?>
+            <?php if ($isCustom): ?>
+              <span class="badge-custom">Studio</span>
+            <?php endif; ?>
           </div>
           <div style="display:flex;gap:6px;align-items:center;">
+            <a class="info-btn" href="/?action=detail&amp;id=<?= urlencode((string)$item['id']) ?>" title="Title details &amp; video explanation" aria-label="Details for <?= Security::e((string)$item['title']) ?>">i</a>
             <span class="badge-rating <?= $ratingClass ?>"><?= Security::e($displayRating) ?></span>
             <form method="post" action="/?action=toggle_favorite" style="margin:0;">
               <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>" />
@@ -273,25 +509,36 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
             </form>
           </div>
         </div>
+        <?php if ($statusLabel !== ''): ?>
+          <span class="badge-status"><?= Security::e($statusLabel) ?></span>
+        <?php endif; ?>
       </div>
       <div class="card-body">
-        <h3><?= Security::e((string)$item['title']) ?></h3>
+        <h3><a href="/?action=detail&amp;id=<?= urlencode((string)$item['id']) ?>" style="color:inherit;text-decoration:none;"><?= Security::e((string)$item['title']) ?></a></h3>
         <p class="card-meta">
           <?= Security::e((string)$item['release_year']) ?>
+          <?php if (!empty($item['country'])): ?>
+            &middot; <?= Security::e((string)$item['country']) ?>
+          <?php endif; ?>
           &middot; <?= Security::e($item['media_type'] === 'show' ? 'Series' : 'Film') ?>
           &middot; <?= Security::e((string)$item['duration_label']) ?>
         </p>
         <p class="card-tagline"><?= Security::e((string)$item['tagline']) ?></p>
+        <?php if ($explanation !== ''): ?>
+          <p class="card-explanation">
+            <strong>Notes:</strong> <?= Security::e(mb_strlen($explanation) > 110 ? mb_substr($explanation, 0, 107) . '...' : $explanation) ?>
+          </p>
+        <?php endif; ?>
         <div class="card-actions">
           <?php if ($isUpcoming): ?>
-            <span class="btn btn-muted" aria-disabled="true">Coming <?= Security::e($releaseLabel) ?></span>
+            <a class="btn btn-muted" href="/?action=detail&amp;id=<?= urlencode((string)$item['id']) ?>">Coming <?= Security::e($releaseLabel) ?></a>
           <?php else: ?>
             <a class="btn" href="/?action=watch&amp;id=<?= urlencode((string)$item['id']) ?>">Watch Now</a>
           <?php endif; ?>
           <form method="post" action="/?action=toggle_watchlist" style="margin:0;">
             <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>" />
             <input type="hidden" name="media_id" value="<?= Security::e((string)$item['id']) ?>" />
-            <button type="submit" class="btn btn-secondary">
+            <button type="submit" class="btn btn-secondary watchlist-btn">
               <?php if ($isUpcoming): ?>
                 <?= $inWatchlist ? 'Reminder Set' : 'Remind Me' ?>
               <?php else: ?>
@@ -299,6 +546,13 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
               <?php endif; ?>
             </button>
           </form>
+          <?php if ($isAdmin && $isCustom): ?>
+            <form method="post" action="/?action=admin_delete_media" style="margin:0;">
+              <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>" />
+              <input type="hidden" name="media_id" value="<?= Security::e((string)$item['id']) ?>" />
+              <button type="submit" class="btn btn-danger">Delete</button>
+            </form>
+          <?php endif; ?>
         </div>
       </div>
     </article>
@@ -313,19 +567,43 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
   <title>KinoVault — PHP Home Cinema</title>
   <style>
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #08090B; color: #F5F5F7; }
-    .container { max-width: 1280px; margin: 0 auto; padding: 24px; }
-    .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 16px; margin-bottom: 24px; }
-    .section-title { font-size: 18px; font-weight: 700; margin: 28px 0 14px; display: flex; align-items: center; gap: 10px; }
+    .container { max-width: 1320px; margin: 0 auto; padding: 24px; }
+    .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 16px; margin-bottom: 24px; flex-wrap: wrap; }
+    .nav-links { display: flex; align-items: center; gap: 18px; }
+    .mega-item { position: relative; }
+    .mega-trigger { color: #D1D5DB; text-decoration: none; font-size: 14px; font-weight: 600; padding: 6px 2px; display: inline-flex; align-items: center; gap: 4px; border-bottom: 2px solid transparent; }
+    .mega-trigger:hover, .mega-trigger.is-active { color: #FFFFFF; border-bottom-color: #E50914; }
+    .mega-panel { display: none; position: absolute; top: 100%; left: 0; min-width: 420px; background: #12141A; border: 1px solid rgba(255,255,255,0.14); border-radius: 12px; padding: 16px; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; z-index: 50; box-shadow: 0 18px 40px rgba(0,0,0,0.65); }
+    .mega-item:hover .mega-panel, .mega-item:focus-within .mega-panel { display: grid; }
+    .mega-col h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #9CA3AF; }
+    .mega-col a { display: block; padding: 5px 8px; border-radius: 6px; color: #E5E7EB; text-decoration: none; font-size: 13px; }
+    .mega-col a:hover { background: rgba(255,255,255,0.06); color: #fff; }
+    .section-title { font-size: 20px; font-weight: 700; margin: 28px 0 14px; display: flex; align-items: center; gap: 10px; }
     .section-pill { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; padding: 2px 8px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.16); color: #9CA3AF; }
+    .filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px; background: #12141A; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; margin-bottom: 24px; }
     .btn { background: #E50914; color: #fff; border: 0; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
     .btn-secondary { background: #1D2029; color: #F5F5F7; border: 1px solid rgba(255,255,255,0.14); }
-    .btn-muted { background: #161820; color: #D8B4FE; border: 1px solid rgba(168,85,247,0.35); cursor: default; }
+    .btn-muted { background: #161820; color: #D8B4FE; border: 1px solid rgba(168,85,247,0.35); }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
-    .card { background: #12141A; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; }
+    .grid-browse { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+    @media (max-width: 960px) { .grid-browse { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 640px) { .grid-browse { grid-template-columns: 1fr; } }
+    .card { background: #12141A; border: 1px solid rgba(255,255,255,0.1); border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
+    .card.is-kbd-selected { border-color: #E50914; box-shadow: 0 0 0 2px #08090B, 0 0 0 4px #FFFFFF, 0 18px 36px rgba(0,0,0,0.72); transform: scale(1.02); }
+    .card.is-kbd-selected .card-body h3 { color: #FFFFFF; font-weight: 700; text-decoration: underline; text-decoration-color: #E50914; text-decoration-thickness: 2px; text-underline-offset: 4px; }
+    .card.is-kbd-selected .card-meta { color: #D1D5DB; }
+    @media (forced-colors: active) { .card.is-kbd-selected { outline: 3px solid Highlight; outline-offset: 2px; } }
     .card-media { position: relative; aspect-ratio: 16 / 9; background: #1A1D24; overflow: hidden; }
-    .card-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .card-media img { width: 100%; height: 100%; object-fit: cover; display: block; transition: opacity 0.2s; }
+    .card:hover .card-media img, .card.is-kbd-selected .card-media img { opacity: 0.78; }
+    .card-center-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 44px; height: 44px; border-radius: 999px; background: #E50914; color: #fff; display: flex; align-items: center; justify-content: center; text-decoration: none; font-weight: 700; opacity: 0; transition: opacity 0.15s; box-shadow: 0 8px 24px rgba(0,0,0,0.5); }
+    .card:hover .card-center-play, .card.is-kbd-selected .card-center-play, .card-center-play:focus { opacity: 1; }
+    .shortcut-hint-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; margin-bottom: 18px; border-radius: 10px; background: #12141A; border: 1px solid rgba(255,255,255,0.08); font-size: 12px; color: #9CA3AF; }
+    .shortcut-hint-bar kbd { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 11px; color: #F5F5F7; background: #08090B; border: 1px solid rgba(255,255,255,0.16); border-radius: 4px; padding: 1px 6px; margin-right: 4px; }
     .card-overlay-top { position: absolute; inset: 10px 10px auto 10px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
     .card-overlay-top > * { pointer-events: auto; }
+    .badge-status { position: absolute; bottom: 10px; right: 10px; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; padding: 3px 8px; border-radius: 4px; background: rgba(8,9,11,0.9); border: 1px solid rgba(255,255,255,0.22); color: #F5F5F7; }
+    .info-btn { width: 26px; height: 26px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.72); color: #fff; font-weight: 700; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
     .card-body { padding: 14px; display: flex; flex-direction: column; flex: 1; }
     .card-body h3 { margin: 0 0 6px; font-size: 16px; }
     .card-meta { margin: 0 0 8px; font-size: 12px; color: #9CA3AF; }
@@ -340,28 +618,133 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
     .badge-rank { font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 4px; background: rgba(0,0,0,0.82); border: 1px solid rgba(255,255,255,0.22); }
     .fav-btn { width: 28px; height: 28px; border-radius: 999px; border: 1px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.72); color: #E5E7EB; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
     .fav-btn.is-fav { background: rgba(229,9,20,0.9); border-color: #E50914; color: #FFFFFF; }
+    .pagination-bar { margin-top: 28px; padding-top: 18px; border-top: 1px solid rgba(255,255,255,0.1); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; }
+    .page-links { display: inline-flex; gap: 6px; align-items: center; }
+    .page-num { min-width: 32px; height: 32px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.15); background: #12141A; color: #D1D5DB; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
+    .page-num.is-current { background: #fff; color: #08090B; border-color: #fff; }
+    .detail-panel { background: #12141A; border: 1px solid rgba(255,255,255,0.14); border-radius: 14px; padding: 22px; margin-bottom: 26px; display: grid; grid-template-columns: 1.2fr 1.8fr; gap: 22px; }
+    @media (max-width: 768px) { .detail-panel { grid-template-columns: 1fr; } }
     .player-wrap { position: relative; background: #000; border-radius: 12px; overflow: hidden; margin-bottom: 24px; }
     .watermark { position: absolute; top: 14px; right: 18px; color: rgba(255,255,255,0.22); font-family: monospace; font-size: 12px; pointer-events: none; }
-    input, select { background: #12141A; color: #fff; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 8px 12px; }
+    .conn-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; border: 1px solid rgba(255,255,255,0.12); background: rgba(255,255,255,0.05); color: #9CA3AF; }
+    .conn-badge.conn-ok .conn-dot { background: #34D399; }
+    .conn-badge.conn-warn { background: rgba(245,158,11,0.15); border-color: rgba(251,191,36,0.45); color: #FDE68A; }
+    .conn-badge.conn-warn .conn-dot { background: #FBBF24; }
+    .conn-badge.conn-err { background: rgba(229,9,20,0.22); border-color: rgba(229,9,20,0.65); color: #FCA5A5; }
+    .conn-badge.conn-err .conn-dot { background: #EF4444; }
+    .conn-dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; }
+    .conn-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: rgba(229,9,20,0.9); color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
+    .conn-banner[hidden] { display: none; }
+    .badge-custom { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 3px 7px; border-radius: 4px; background: rgba(229,9,20,0.85); color: #fff; }
+    .btn-danger { background: rgba(229,9,20,0.16); color: #FCA5A5; border: 1px solid rgba(229,9,20,0.45); }
+    .card-explanation { margin: 0 0 12px; font-size: 12px; line-height: 1.45; color: #A1A7B3; border-left: 2px solid #E50914; padding-left: 8px; }
+    .explanation-box { padding: 14px 16px; background: #101218; border-top: 1px solid rgba(255,255,255,0.08); font-size: 13px; line-height: 1.55; color: #D1D5DB; }
+    .explanation-box h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: #F87171; }
+    .admin-panel { margin-top: 36px; padding: 20px; background: #12141A; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; }
+    .admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #9CA3AF; }
+    input, select, textarea { background: #0C0E13; color: #fff; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 8px 12px; font-family: inherit; font-size: 13px; }
   </style>
+  <script src="/connection.js" defer></script>
+  <script src="/browse-shortcuts.js" defer></script>
 </head>
 <body>
 <div class="container">
   <header class="nav">
-    <strong>KinoVault</strong>
+    <div style="display:flex;align-items:center;gap:14px;">
+      <a href="/?action=home" style="color:#fff;text-decoration:none;font-weight:800;font-size:18px;">KinoVault</a>
+      <button type="button" id="kv-conn-status" class="conn-badge conn-ok" role="status" aria-live="polite" title="KinoVault backend connected (click to verify)">
+        <span id="kv-conn-dot" class="conn-dot" aria-hidden="true"></span>
+        <span id="kv-conn-label">Online</span>
+      </button>
+    </div>
+
     <?php if ($userId): ?>
-      <form method="get" action="/" style="display:flex;gap:8px;align-items:center;">
-        <input type="hidden" name="action" value="home" />
-        <input type="text" name="q" value="<?= Security::e($searchQuery) ?>" placeholder="Search movies &amp; shows..." />
-        <select name="type">
-          <option value="all" <?= $mediaType === 'all' ? 'selected' : '' ?>>All</option>
-          <option value="movie" <?= $mediaType === 'movie' ? 'selected' : '' ?>>Movies</option>
-          <option value="show" <?= $mediaType === 'show' ? 'selected' : '' ?>>Shows</option>
-        </select>
-        <button class="btn" type="submit">Search</button>
-      </form>
-      <div style="display:flex;gap:12px;align-items:center;">
+      <nav class="nav-links" aria-label="Primary categories">
+        <a class="mega-trigger <?= !$isBrowseMode ? 'is-active' : '' ?>" href="/?action=home">Home</a>
+
+        <div class="mega-item">
+          <a class="mega-trigger <?= $mediaType === 'movie' ? 'is-active' : '' ?>" href="/?action=browse&amp;type=movie">Movies &#9662;</a>
+          <div class="mega-panel">
+            <div class="mega-col">
+              <h4>Collections</h4>
+              <a href="/?action=browse&amp;type=movie">All Feature Films</a>
+              <a href="/?action=browse&amp;type=movie&amp;sort=popular">Most Popular</a>
+              <a href="/?action=browse&amp;type=movie&amp;sort=newest">Newest Releases</a>
+              <a href="/?action=browse&amp;type=movie&amp;status=upcoming">Coming Soon</a>
+            </div>
+            <div class="mega-col">
+              <h4>Genres</h4>
+              <a href="/?action=browse&amp;type=movie&amp;genre=Sci-Fi">Sci-Fi</a>
+              <a href="/?action=browse&amp;type=movie&amp;genre=Thriller+%26+Noir">Thriller &amp; Noir</a>
+              <a href="/?action=browse&amp;type=movie&amp;genre=Drama">Drama</a>
+              <a href="/?action=browse&amp;type=movie&amp;genre=Family">Family</a>
+            </div>
+            <div class="mega-col">
+              <h4>Years &amp; Countries</h4>
+              <a href="/?action=browse&amp;type=movie&amp;year=2025">2025 Films</a>
+              <a href="/?action=browse&amp;type=movie&amp;year=2024">2024 Films</a>
+              <a href="/?action=browse&amp;type=movie&amp;country=Japan">Japan</a>
+              <a href="/?action=browse&amp;type=movie&amp;country=France">France</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="mega-item">
+          <a class="mega-trigger <?= $mediaType === 'show' ? 'is-active' : '' ?>" href="/?action=browse&amp;type=show">Series &#9662;</a>
+          <div class="mega-panel">
+            <div class="mega-col">
+              <h4>Collections</h4>
+              <a href="/?action=browse&amp;type=show">All Series</a>
+              <a href="/?action=browse&amp;type=show&amp;sort=popular">Most Popular</a>
+              <a href="/?action=browse&amp;type=show&amp;status=new_season">New Season Drops</a>
+              <a href="/?action=browse&amp;type=show&amp;status=new_episode">New Episodes</a>
+            </div>
+            <div class="mega-col">
+              <h4>Genres</h4>
+              <a href="/?action=browse&amp;type=show&amp;genre=Thriller+%26+Noir">Thriller &amp; Noir</a>
+              <a href="/?action=browse&amp;type=show&amp;genre=Sci-Fi">Sci-Fi</a>
+              <a href="/?action=browse&amp;type=show&amp;genre=Documentary">Docuseries</a>
+            </div>
+            <div class="mega-col">
+              <h4>Countries</h4>
+              <a href="/?action=browse&amp;type=show&amp;country=Norway">Norway</a>
+              <a href="/?action=browse&amp;type=show&amp;country=Chile">Chile</a>
+              <a href="/?action=browse&amp;type=show&amp;status=upcoming">Upcoming Series</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="mega-item">
+          <a class="mega-trigger <?= $genre === 'Animation' ? 'is-active' : '' ?>" href="/?action=browse&amp;genre=Animation">Animation &#9662;</a>
+          <div class="mega-panel">
+            <div class="mega-col">
+              <h4>Collections</h4>
+              <a href="/?action=browse&amp;genre=Animation">All Animation</a>
+              <a href="/?action=browse&amp;genre=Animation&amp;sort=popular">Popular Animation</a>
+              <a href="/?action=browse&amp;genre=Animation&amp;status=upcoming">Coming Soon</a>
+            </div>
+            <div class="mega-col">
+              <h4>Sub-Genres</h4>
+              <a href="/?action=browse&amp;genre=Family">Family Cinema</a>
+              <a href="/?action=browse&amp;type=movie&amp;genre=Animation">Animated Films</a>
+            </div>
+            <div class="mega-col">
+              <h4>Regions</h4>
+              <a href="/?action=browse&amp;genre=Animation&amp;country=Japan">Japan</a>
+              <a href="/?action=browse&amp;genre=Animation&amp;country=Sweden">Sweden</a>
+            </div>
+          </div>
+        </div>
+      </nav>
+
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
         <?php if ($activeProfile): ?>
+          <a href="#support-issues" class="btn btn-secondary">Support &amp; Issues</a>
+          <?php if ((int)$activeProfile['is_primary'] === 1 && (int)$activeProfile['is_kids'] === 0): ?>
+            <a href="#admin-studio" class="btn btn-secondary">Admin Studio</a>
+            <a href="#admin-issues" class="btn btn-secondary">Resolve Issues</a>
+          <?php endif; ?>
           <span style="font-size:12px;color:#9CA3AF;">
             <?= Security::e((string)$activeProfile['name']) ?> &middot; Max <?= Security::e((string)$activeProfile['max_rating']) ?>
           </span>
@@ -374,11 +757,48 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
     <?php endif; ?>
   </header>
 
+  <div id="kv-conn-banner" class="conn-banner" role="alert" hidden>
+    <span>Connection to the KinoVault backend was lost. Playback and library updates may be unavailable.</span>
+    <button type="button" id="kv-conn-retry" class="btn btn-secondary">Retry Now</button>
+  </div>
+
   <?php if ($flashError !== ''): ?>
     <p style="color:#FCA5A5;"><?= Security::e($flashError) ?></p>
   <?php endif; ?>
   <?php if ($flashSuccess !== ''): ?>
     <p style="color:#6EE7B7;"><?= Security::e($flashSuccess) ?></p>
+  <?php endif; ?>
+
+  <?php if ($detailItem): ?>
+    <div class="detail-panel">
+      <div>
+        <img src="<?= Security::e((string)$detailItem['backdrop_url']) ?>" alt="<?= Security::e((string)$detailItem['title']) ?>" style="width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:10px;" />
+      </div>
+      <div>
+        <div style="font-size:12px;color:#9CA3AF;margin-bottom:6px;">
+          <?= Security::e((string)$detailItem['release_year']) ?>
+          &middot; <?= Security::e((string)($detailItem['country'] ?? 'United States')) ?>
+          &middot; <?= Security::e((string)$detailItem['duration_label']) ?>
+          &middot; <?= Security::e((string)$detailItem['maturity_rating']) ?>
+        </div>
+        <h2 style="margin:0 0 8px;font-size:26px;"><?= Security::e((string)$detailItem['title']) ?></h2>
+        <p style="margin:0 0 10px;color:#E5E7EB;font-weight:500;"><?= Security::e((string)$detailItem['tagline']) ?></p>
+        <p style="margin:0 0 12px;font-size:14px;color:#D1D5DB;line-height:1.55;"><?= Security::e((string)$detailItem['synopsis']) ?></p>
+        <?php if (!empty($detailItem['explanation'])): ?>
+          <div class="explanation-box" style="border-radius:8px;margin-bottom:14px;">
+            <h4>Video Explanation &amp; Production Notes</h4>
+            <p style="margin:0;"><?= nl2br(Security::e((string)$detailItem['explanation'])) ?></p>
+          </div>
+        <?php endif; ?>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <?php if (empty($detailItem['is_upcoming'])): ?>
+            <a class="btn" href="/?action=watch&amp;id=<?= urlencode((string)$detailItem['id']) ?>">Watch Now</a>
+          <?php endif; ?>
+          <a class="btn btn-secondary" href="/?action=detail&amp;id=<?= urlencode((string)$detailItem['id']) ?>#support-issues">Report Issue</a>
+          <a class="btn btn-secondary" href="/?action=browse">Back to Catalog</a>
+        </div>
+      </div>
+    </div>
   <?php endif; ?>
 
   <?php if ($watchItem && $streamTicket): ?>
@@ -425,17 +845,122 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
           <button type="submit" class="btn btn-secondary">Apply Tracks</button>
         </form>
       </div>
+      <?php if (!empty($watchItem['explanation']) || !empty($watchItem['synopsis'])): ?>
+        <div class="explanation-box">
+          <?php if (!empty($watchItem['explanation'])): ?>
+            <h4>Video Explanation &amp; Production Notes</h4>
+            <p style="margin:0 0 8px;"><?= nl2br(Security::e((string)$watchItem['explanation'])) ?></p>
+          <?php endif; ?>
+          <?php if (!empty($watchItem['synopsis'])): ?>
+            <p style="margin:0;color:#9CA3AF;"><?= Security::e((string)$watchItem['synopsis']) ?></p>
+          <?php endif; ?>
+        </div>
+      <?php endif; ?>
     </div>
   <?php endif; ?>
 
   <?php if ($activeProfile): ?>
-    <?php if ($isFiltering): ?>
-      <h2 class="section-title">Search &amp; Browse Results</h2>
-      <div class="grid">
+    <!-- Multi-Facet Browse Filter Bar -->
+    <form method="get" action="/" class="filter-bar">
+      <input type="hidden" name="action" value="browse" />
+      <input id="kv-browse-search" type="text" name="q" value="<?= Security::e($searchQuery) ?>" placeholder="Search title, director, country..." />
+      <select name="type" aria-label="Format">
+        <option value="all" <?= $mediaType === 'all' ? 'selected' : '' ?>>Format: All</option>
+        <option value="movie" <?= $mediaType === 'movie' ? 'selected' : '' ?>>Movies</option>
+        <option value="show" <?= $mediaType === 'show' ? 'selected' : '' ?>>Series</option>
+      </select>
+      <select name="sort" aria-label="Sort titles">
+        <option value="featured" <?= $sortFilter === 'featured' ? 'selected' : '' ?>>Sort: Featured</option>
+        <option value="popular" <?= $sortFilter === 'popular' ? 'selected' : '' ?>>Sort: Most Popular</option>
+        <option value="newest" <?= $sortFilter === 'newest' ? 'selected' : '' ?>>Sort: Newest Year</option>
+        <option value="title" <?= $sortFilter === 'title' ? 'selected' : '' ?>>Sort: Title A-Z</option>
+      </select>
+      <select name="country" aria-label="Country">
+        <option value="all" <?= $countryFilter === 'all' ? 'selected' : '' ?>>Country: All</option>
+        <?php foreach ($facets['countries'] as $c): ?>
+          <option value="<?= Security::e((string)$c) ?>" <?= $countryFilter === (string)$c ? 'selected' : '' ?>><?= Security::e((string)$c) ?></option>
+        <?php endforeach; ?>
+      </select>
+      <select name="genre" aria-label="Genre">
+        <option value="All Titles" <?= $genre === 'All Titles' ? 'selected' : '' ?>>Genre: All Titles</option>
+        <?php foreach ($facets['genres'] as $g): ?>
+          <option value="<?= Security::e((string)$g) ?>" <?= $genre === (string)$g ? 'selected' : '' ?>><?= Security::e((string)$g) ?></option>
+        <?php endforeach; ?>
+      </select>
+      <select name="year" aria-label="Release Year">
+        <option value="all" <?= $yearFilter === 'all' ? 'selected' : '' ?>>Year: All</option>
+        <?php foreach ($facets['years'] as $y): ?>
+          <option value="<?= (int)$y ?>" <?= $yearFilter === (string)$y ? 'selected' : '' ?>><?= (int)$y ?></option>
+        <?php endforeach; ?>
+        <option value="older" <?= $yearFilter === 'older' ? 'selected' : '' ?>>2023 &amp; Older</option>
+      </select>
+      <select name="status" aria-label="Release Status">
+        <option value="all" <?= $statusFilter === 'all' ? 'selected' : '' ?>>Release: Released Only</option>
+        <option value="new_season" <?= $statusFilter === 'new_season' ? 'selected' : '' ?>>New Season</option>
+        <option value="new_episode" <?= $statusFilter === 'new_episode' ? 'selected' : '' ?>>New Episode</option>
+        <option value="upcoming" <?= $statusFilter === 'upcoming' ? 'selected' : '' ?>>Coming Soon</option>
+      </select>
+      <button class="btn" type="submit">Apply Filters</button>
+      <?php if ($isBrowseMode): ?>
+        <a class="btn btn-secondary" href="/?action=home">Reset Filters</a>
+      <?php endif; ?>
+    </form>
+
+    <?php if ($isBrowseMode): ?>
+      <div style="margin-bottom:18px;">
+        <h1 class="section-title" style="margin:0 0 6px;font-size:26px;">
+          <?= $mediaType === 'movie' ? 'Feature Films Catalog' : ($mediaType === 'show' ? 'Series &amp; Shows Catalog' : ($genre === 'Animation' ? 'Animation &amp; Family Cinema' : 'Browse Cinema Library')) ?>
+        </h1>
+        <p style="margin:0;font-size:13px;color:#9CA3AF;max-width:68ch;">
+          Explore titles approved for <?= Security::e((string)$activeProfile['name']) ?> (up to <?= Security::e((string)$activeProfile['max_rating']) ?>) across sort order, country, genre, and release year.
+        </p>
+      </div>
+
+      <div class="shortcut-hint-bar" aria-label="Browse keyboard shortcuts">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+          <span><kbd>&larr;&uarr;&darr;&rarr;</kbd>Navigate</span>
+          <span aria-hidden="true">&middot;</span>
+          <span><kbd>Enter</kbd>Play</span>
+          <span aria-hidden="true">&middot;</span>
+          <span><kbd>I</kbd>Details</span>
+          <span aria-hidden="true">&middot;</span>
+          <span><kbd>L</kbd>My List</span>
+          <span aria-hidden="true">&middot;</span>
+          <span><kbd>F</kbd>Favorite</span>
+          <span aria-hidden="true">&middot;</span>
+          <span><kbd>/</kbd>Search</span>
+          <span aria-hidden="true">&middot;</span>
+          <span><kbd>Esc</kbd>Clear</span>
+        </div>
+        <span id="kv-kbd-status" style="font-family:ui-monospace,monospace;font-size:11px;color:#E5E7EB;"></span>
+      </div>
+
+      <div class="grid-browse" data-csrf="<?= $csrf ?>">
         <?php foreach ($catalog as $item): ?>
-          <?php $renderCard($item, $activeProfile, $csrf); ?>
+          <?php $renderCard($item, $activeProfile, $csrf, true); ?>
         <?php endforeach; ?>
       </div>
+
+      <?php if ((int)$browseResult['total_count'] > 0): ?>
+        <?php $totalPages = max(1, (int)ceil((int)$browseResult['total_count'] / max(1, (int)$browseResult['page_size']))); ?>
+        <div class="pagination-bar">
+          <span style="font-size:12px;color:#9CA3AF;">
+            Showing <?= count($catalog) ?> of <?= (int)$browseResult['total_count'] ?> matching titles
+          </span>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <?php if (!empty($browseResult['has_more'])): ?>
+              <a class="btn" href="<?= Security::e($buildBrowseUrl(['limit' => $browseLimit + 6, 'page' => 1])) ?>">Load More Titles</a>
+            <?php endif; ?>
+            <nav class="page-links" aria-label="Catalog pages">
+              <?php for ($p = 1; $p <= $totalPages; $p++): ?>
+                <a class="page-num <?= $p === (int)$browseResult['page'] ? 'is-current' : '' ?>" href="<?= Security::e($buildBrowseUrl(['page' => $p, 'limit' => 6])) ?>">
+                  <?= $p ?>
+                </a>
+              <?php endfor; ?>
+            </nav>
+          </div>
+        </div>
+      <?php endif; ?>
     <?php else: ?>
       <?php if (!empty($popular)): ?>
         <h2 class="section-title">Popular</h2>
@@ -474,6 +999,291 @@ $renderCard = static function (array $item, array $profile, string $csrfToken): 
         </div>
       <?php endif; ?>
     <?php endif; ?>
+
+    <?php if ((int)$activeProfile['is_primary'] === 1 && (int)$activeProfile['is_kids'] === 0): ?>
+      <?php
+      $existingMediaFiles = [];
+      if (is_dir($mediaRoot)) {
+          foreach (scandir($mediaRoot) ?: [] as $entry) {
+              if ($entry !== '.' && $entry !== '..' && preg_match('/\.(mp4|webm)$/i', $entry)) {
+                  $existingMediaFiles[] = $entry;
+              }
+          }
+      }
+      ?>
+      <section class="admin-panel" id="admin-studio">
+        <h2 class="section-title" style="margin-top:0;">
+          Admin Studio &mdash; Add Video, Explanation &amp; Metadata
+          <span class="section-pill">Primary Admin</span>
+        </h2>
+        <form method="post" action="/?action=admin_create_media" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:14px;">
+          <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+          <div class="admin-grid">
+            <label class="field">
+              <span>Title *</span>
+              <input type="text" name="title" required minlength="2" maxlength="180" placeholder="e.g., Signal Beyond the Ridge" />
+            </label>
+            <label class="field">
+              <span>Tagline</span>
+              <input type="text" name="tagline" maxlength="255" placeholder="Short editorial hook" />
+            </label>
+            <label class="field">
+              <span>Media Type</span>
+              <select name="media_type">
+                <option value="movie">Feature Film</option>
+                <option value="show">Series / Show</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Seasons Label (if Series)</span>
+              <input type="text" name="seasons_label" maxlength="64" placeholder="1 Season" />
+            </label>
+            <label class="field">
+              <span>Director / Creator</span>
+              <input type="text" name="director" maxlength="120" value="In-House Studio" />
+            </label>
+            <label class="field">
+              <span>Cast List</span>
+              <input type="text" name="cast_list" maxlength="512" value="Studio Ensemble" />
+            </label>
+            <label class="field">
+              <span>Release Year</span>
+              <input type="number" name="release_year" min="1920" max="2035" value="<?= date('Y') ?>" />
+            </label>
+            <label class="field">
+              <span>Country of Origin</span>
+              <input type="text" name="country" maxlength="64" value="United States" />
+            </label>
+            <label class="field">
+              <span>Release Status Badge</span>
+              <select name="release_status">
+                <option value="">None (Standard Card)</option>
+                <option value="new_season">New Season</option>
+                <option value="new_episode">New Episode</option>
+                <option value="announcement">Announcement</option>
+                <option value="live">Live</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Duration Label</span>
+              <input type="text" name="duration_label" maxlength="32" value="24s" />
+            </label>
+            <label class="field">
+              <span>Duration (Seconds)</span>
+              <input type="number" name="duration_seconds" min="5" max="36000" value="24" />
+            </label>
+            <label class="field">
+              <span>Maturity Rating</span>
+              <select name="maturity_rating">
+                <option value="G">G / TV-G</option>
+                <option value="PG">PG / TV-PG</option>
+                <option value="PG-13" selected>PG-13 / TV-14</option>
+                <option value="R">R / TV-MA</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Primary Genre</span>
+              <select name="genre">
+                <option value="Sci-Fi">Sci-Fi</option>
+                <option value="Thriller &amp; Noir">Thriller &amp; Noir</option>
+                <option value="Drama">Drama</option>
+                <option value="Documentary">Documentary</option>
+                <option value="Animation">Animation</option>
+                <option value="Family">Family</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Video Quality</span>
+              <select name="quality">
+                <option value="4K HDR">4K HDR</option>
+                <option value="1080p HD">1080p HD</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Audio Format</span>
+              <select name="audio_format">
+                <option value="Dolby Atmos">Dolby Atmos</option>
+                <option value="5.1 Surround">5.1 Surround</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Cover Image URL (https:// or /assets/)</span>
+              <input type="text" name="backdrop_url" maxlength="512" placeholder="https://images.example.com/poster.jpg or /assets/default-cinema.jpg" />
+            </label>
+            <label class="field">
+              <span>Upload MP4 / WebM Video (max 50MB)</span>
+              <input type="file" name="video_file" accept="video/mp4,video/webm" />
+            </label>
+            <label class="field">
+              <span>Or Select Existing Media File</span>
+              <select name="media_filename">
+                <option value="">-- Use uploaded file --</option>
+                <?php foreach ($existingMediaFiles as $mf): ?>
+                  <option value="<?= Security::e($mf) ?>"><?= Security::e($mf) ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+          </div>
+
+          <label class="field">
+            <span>Synopsis * (min 10 characters)</span>
+            <textarea name="synopsis" rows="2" required minlength="10" placeholder="Story summary shown on title details..."></textarea>
+          </label>
+
+          <label class="field">
+            <span>Video Explanation &amp; Production Notes * (min 10 characters)</span>
+            <textarea name="explanation" rows="3" required minlength="10" placeholder="Director notes, context, key timestamps, or technical breakdown shown in player &amp; details..."></textarea>
+          </label>
+
+          <div class="admin-grid">
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#D1D5DB;">
+              <input type="checkbox" name="is_featured" value="1" />
+              Feature in Hero Showcase
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#D1D5DB;">
+              <input type="checkbox" name="high_popularity" value="1" />
+              Mark High Popularity
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:#D1D5DB;">
+              <input type="checkbox" name="is_upcoming" value="1" />
+              Coming Soon (Unreleased)
+            </label>
+            <label class="field">
+              <span>Release Date Label (if Coming Soon)</span>
+              <input type="text" name="release_date_label" maxlength="32" placeholder="Oct 2026" />
+            </label>
+          </div>
+
+          <div>
+            <button type="submit" class="btn">Publish Title to KinoVault</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="admin-panel" id="admin-issues">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;">
+          <h2 class="section-title" style="margin:0;">
+            Admin Issue &amp; Feedback Resolution
+            <span class="section-pill">Primary Admin</span>
+          </h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <?php foreach (['all' => 'All', 'open' => 'Open', 'in_progress' => 'In Progress', 'resolved' => 'Resolved'] as $stKey => $stLabel): ?>
+              <a class="btn <?= $issueStatusFilter === $stKey ? '' : 'btn-secondary' ?>" href="/?action=home&amp;issue_status=<?= urlencode($stKey) ?>#admin-issues"><?= Security::e($stLabel) ?></a>
+            <?php endforeach; ?>
+          </div>
+        </div>
+
+        <?php if (empty($userIssues)): ?>
+          <p style="font-size:13px;color:#9CA3AF;margin:0;">No user issue reports or feedback matching this filter.</p>
+        <?php else: ?>
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <?php foreach ($userIssues as $issue): ?>
+              <div style="background:#0B0D12;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:14px;">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <span class="badge-rating"><?= Security::e(ucwords(str_replace('_', ' ', (string)$issue['status']))) ?></span>
+                    <strong style="font-size:14px;"><?= Security::e((string)$issue['subject']) ?></strong>
+                    <?php if (!empty($issue['media_title'])): ?>
+                      <span class="section-pill"><?= Security::e((string)$issue['media_title']) ?></span>
+                    <?php endif; ?>
+                  </div>
+                  <span style="font-size:12px;color:#9CA3AF;">
+                    <?= Security::e((string)$issue['profile_name']) ?> &middot; <?= Security::e((string)$issue['created_at']) ?>
+                  </span>
+                </div>
+                <p style="margin:0 0 12px;font-size:13px;color:#D1D5DB;line-height:1.5;"><?= nl2br(Security::e((string)$issue['message'])) ?></p>
+                <form method="post" action="/?action=admin_resolve_issue" style="display:flex;flex-direction:column;gap:10px;margin:0;">
+                  <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+                  <input type="hidden" name="issue_id" value="<?= Security::e((string)$issue['id']) ?>" />
+                  <label class="field">
+                    <span>Official Admin Reply</span>
+                    <textarea name="admin_reply" rows="2" maxlength="1500" placeholder="Write a response visible to the viewer..."><?= Security::e((string)($issue['admin_reply'] ?? '')) ?></textarea>
+                  </label>
+                  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                    <select name="status" aria-label="Issue status">
+                      <option value="open" <?= ($issue['status'] ?? '') === 'open' ? 'selected' : '' ?>>Open</option>
+                      <option value="in_progress" <?= ($issue['status'] ?? '') === 'in_progress' ? 'selected' : '' ?>>In Progress</option>
+                      <option value="resolved" <?= ($issue['status'] ?? '') === 'resolved' ? 'selected' : '' ?>>Resolved</option>
+                    </select>
+                    <button type="submit" class="btn">Save Reply &amp; Status</button>
+                  </div>
+                </form>
+              </div>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
+      </section>
+    <?php endif; ?>
+
+    <!-- Viewer Support & Issue Reporting Section (All Active Profiles) -->
+    <section class="admin-panel" id="support-issues">
+      <h2 class="section-title" style="margin-top:0;">
+        Viewer Support &amp; Issue Reporting
+        <span class="section-pill"><?= Security::e((string)$activeProfile['name']) ?></span>
+      </h2>
+      <form method="post" action="/?action=submit_issue" style="display:flex;flex-direction:column;gap:12px;margin-bottom:20px;">
+        <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+        <div class="admin-grid">
+          <label class="field">
+            <span>Category</span>
+            <select name="category">
+              <option value="playback" <?= $detailItem ? 'selected' : '' ?>>Playback &amp; Video</option>
+              <option value="subtitles_audio">Subtitles &amp; Audio</option>
+              <option value="catalog">Catalog &amp; Artwork</option>
+              <option value="account">Profile &amp; Account</option>
+              <option value="feedback" <?= !$detailItem ? 'selected' : '' ?>>General Feedback</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Related Title (Optional)</span>
+            <select name="media_id">
+              <option value="">General / No specific title</option>
+              <?php foreach ($catalog as $cItem): ?>
+                <?php if (Security::isRatingAllowed((string)$cItem['maturity_rating'], (string)$activeProfile['max_rating'])): ?>
+                  <option value="<?= Security::e((string)$cItem['id']) ?>" <?= ($detailItem && (string)$detailItem['id'] === (string)$cItem['id']) ? 'selected' : '' ?>>
+                    <?= Security::e((string)$cItem['title']) ?> (<?= (int)$cItem['release_year'] ?>)
+                  </option>
+                <?php endif; ?>
+              <?php endforeach; ?>
+            </select>
+          </label>
+          <label class="field">
+            <span>Subject *</span>
+            <input type="text" name="subject" required minlength="3" maxlength="120" value="<?= $detailItem ? Security::e('Issue with "' . (string)$detailItem['title'] . '"') : '' ?>" placeholder="Short summary of your issue" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Details *</span>
+          <textarea name="message" rows="3" required minlength="8" maxlength="1500" placeholder="Describe the problem or suggestion..."></textarea>
+        </label>
+        <div>
+          <button type="submit" class="btn">Submit Report</button>
+        </div>
+      </form>
+
+      <?php if (!empty($userIssues)): ?>
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <?php foreach ($userIssues as $vIssue): ?>
+            <div style="background:#0B0D12;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:12px;">
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <span class="badge-rating"><?= Security::e(ucwords(str_replace('_', ' ', (string)$vIssue['status']))) ?></span>
+                  <strong style="font-size:13px;"><?= Security::e((string)$vIssue['subject']) ?></strong>
+                </div>
+                <span style="font-size:11px;color:#9CA3AF;"><?= Security::e((string)$vIssue['created_at']) ?></span>
+              </div>
+              <p style="margin:0;font-size:12px;color:#D1D5DB;line-height:1.45;"><?= nl2br(Security::e((string)$vIssue['message'])) ?></p>
+              <?php if (!empty($vIssue['admin_reply'])): ?>
+                <div class="explanation-box" style="margin-top:10px;border-radius:6px;">
+                  <h4>Official Reply<?= !empty($vIssue['resolved_by_name']) ? ' from ' . Security::e((string)$vIssue['resolved_by_name']) : '' ?></h4>
+                  <p style="margin:0;"><?= nl2br(Security::e((string)$vIssue['admin_reply'])) ?></p>
+                </div>
+              <?php endif; ?>
+            </div>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </section>
   <?php endif; ?>
 </div>
 </body>

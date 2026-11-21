@@ -160,6 +160,69 @@ export function validatePinFormat(pin: unknown): string | null {
   return trimmed;
 }
 
+function isDisallowedHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !lower ||
+    lower === 'localhost' ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower === '::1' ||
+    lower.startsWith('fe80:') ||
+    lower.startsWith('fc') ||
+    lower.startsWith('fd')
+  ) {
+    return true;
+  }
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateCoverBackdropUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512) return null;
+  if (/[\u0000-\u001F\u007F\s<>"']/.test(trimmed)) return null;
+
+  if (
+    (trimmed.startsWith('/src/assets/images/') || trimmed.startsWith('/api/covers/')) &&
+    !trimmed.includes('..') &&
+    !trimmed.startsWith('//')
+  ) {
+    return trimmed;
+  }
+
+  if (trimmed.startsWith('https://')) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+        return null;
+      }
+      if (isDisallowedHostname(parsed.hostname)) {
+        return null;
+      }
+      return parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const cookies: Record<string, string> = Object.create(null);
   if (!cookieHeader || typeof cookieHeader !== 'string') {
@@ -300,9 +363,10 @@ export function securityHeadersMiddleware(isProd: boolean) {
       `script-src ${scriptSrc}`,
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com",
-      "img-src 'self' data: blob:",
+      "img-src 'self' https: data: blob:",
       "media-src 'self' blob:",
       "connect-src 'self' ws: wss:",
+      "form-action 'self'",
       "object-src 'none'",
       "base-uri 'self'",
     ].join('; ');

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Bell, CalendarClock, Check, Play, Plus, X } from 'lucide-react';
+import { Bell, CalendarClock, Check, MessageSquareWarning, Play, Plus, X } from 'lucide-react';
 import type { MediaItem } from '../types';
 
 interface TitleDetailModalProps {
@@ -7,9 +7,16 @@ interface TitleDetailModalProps {
   onClose: () => void;
   onPlay: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
+  onReportIssue?: (item: MediaItem) => void;
 }
 
-export function TitleDetailModal({ item, onClose, onPlay, onToggleWatchlist }: TitleDetailModalProps) {
+export function TitleDetailModal({
+  item,
+  onClose,
+  onPlay,
+  onToggleWatchlist,
+  onReportIssue,
+}: TitleDetailModalProps) {
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose();
@@ -101,21 +108,47 @@ export function TitleDetailModal({ item, onClose, onPlay, onToggleWatchlist }: T
                   </>
                 )}
               </button>
+
+              {onReportIssue && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onReportIssue(item);
+                  }}
+                  className="px-4 py-2.5 bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-[#D1D5DB] hover:text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <MessageSquareWarning className="w-4 h-4" />
+                  Report Issue
+                </button>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Credits & Synopsis */}
+        {/* Credits, Synopsis & Video Explanation */}
         <div className="p-6 sm:p-8 grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="md:col-span-2 space-y-3">
+          <div className="md:col-span-2 space-y-4">
             <p className="text-sm font-medium text-white">{item.tagline}</p>
             <p className="text-sm text-[#D1D5DB] leading-relaxed">{item.synopsis}</p>
+            {item.explanation && (
+              <div className="rounded-xl bg-[#0B0D12] border border-white/10 p-4 space-y-1.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#E50914]">
+                  Video Explanation &amp; Production Notes
+                </div>
+                <p className="text-xs sm:text-sm text-[#E5E7EB] leading-relaxed">{item.explanation}</p>
+              </div>
+            )}
           </div>
 
           <div className="space-y-3 text-xs border-t md:border-t-0 md:border-l border-white/10 pt-4 md:pt-0 md:pl-6">
             <div>
               <span className="text-[#9CA3AF] block mb-0.5">Director</span>
               <span className="text-white font-medium">{item.director}</span>
+            </div>
+            <div>
+              <span className="text-[#9CA3AF] block mb-0.5">Country of Origin</span>
+              <span className="text-[#E5E7EB]">{item.country || 'United States'}</span>
             </div>
             <div>
               <span className="text-[#9CA3AF] block mb-0.5">Cast</span>
@@ -125,6 +158,18 @@ export function TitleDetailModal({ item, onClose, onPlay, onToggleWatchlist }: T
               <span className="text-[#9CA3AF] block mb-0.5">Genres</span>
               <span className="text-[#E5E7EB]">{item.genres.join(' · ')}</span>
             </div>
+            {item.audioTracks && item.audioTracks.length > 0 && (
+              <div>
+                <span className="text-[#9CA3AF] block mb-0.5">Audio Languages</span>
+                <span className="text-[#E5E7EB]">{item.audioTracks.map((t) => t.label).join(', ')}</span>
+              </div>
+            )}
+            {item.subtitleTracks && item.subtitleTracks.length > 0 && (
+              <div>
+                <span className="text-[#9CA3AF] block mb-0.5">Subtitles</span>
+                <span className="text-[#E5E7EB]">{item.subtitleTracks.map((t) => t.label).join(', ')}</span>
+              </div>
+            )}
           </div>
         </div>
       </div>

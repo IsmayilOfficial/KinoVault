@@ -65,7 +65,8 @@ final class StreamController
         // Release PHP session lock immediately so concurrent range requests do not block
         session_write_close();
 
-        header('Content-Type: video/mp4');
+        $contentType = str_ends_with(strtolower($filePath), '.webm') ? 'video/webm' : 'video/mp4';
+        header("Content-Type: {$contentType}");
         header('Accept-Ranges: bytes');
         header('Content-Disposition: inline');
         header('Cache-Control: private, no-store, no-transform');

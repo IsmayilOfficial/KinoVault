@@ -24,22 +24,32 @@ The repository includes two complete, aligned implementations:
 
 ### 1. Streaming Interface & Custom Video Player
 - **Featured Hero Showcase** with multi-stop contrast scrims, unboxed cinema metadata, and one-click resume/play.
-- **Curated Horizontal Rows**: *Continue Watching* (with progress bars), *Popular* (high popularity/view count), *Trending in Your Household*, *My List*, *Feature Films*, *Series & Limited Shows*, *Documentary & Family Cinema*, and *Coming Soon* (upcoming releases with non-playable *Remind Me* reminders).
-- **Card Metadata & Quick Actions**: Visual age rating badges (`G`/`PG`/`PG-13`/`R` for films, `TV-G`/`TV-PG`/`TV-14`/`TV-MA` for shows) respecting the active profile maturity cap, plus a distinct **Heart** favorite toggle alongside **My List**.
-- **Custom HTML5 Player**: Play/pause, `-5s` / `+5s` seek, scrubbable timeline, volume & mute, playback speed (`0.75x`, `1x`, `1.25x`, `1.5x`), fullscreen, keyboard shortcuts (`Space`/`K`, `M`, `F`, `ArrowLeft`/`ArrowRight`, `Escape`), and automatic playback progress sync.
+- **Navbar Category Mega-Menus**: Hover/click **Movies**, **Series**, and **Animation** mega-menus in the top navigation bar with curated collections (*New Seasons*, *New Episodes*, *Popular Now*, *Coming Soon*), genres, release years, and countries of origin.
+- **Curated Horizontal Rows & 3-Column Browse Grid**: *Continue Watching* (with progress bars), *Popular*, *Trending in Your Household*, *My List*, *Feature Films*, *Series & Limited Shows*, *Documentary & Family Cinema*, and *Coming Soon*, plus a responsive 3-column Browse catalog grid with **Load More** and numbered pagination.
+- **Card Metadata, Status Badges & Quick Actions**: Visual age rating badges (`G`/`PG`/`PG-13`/`R` for films, `TV-G`/`TV-PG`/`TV-14`/`TV-MA` for shows) respecting the active profile maturity cap, release status badges (`New Season`, `New Episode`, `Announcement`), centered hover Play trigger, `(i)` quick-info trigger, and a distinct **Heart** favorite toggle alongside **My List**.
+- **Custom HTML5 Player**: Play/pause, `-5s` / `+5s` seek, scrubbable timeline, volume & mute, playback speed (`0.75x`, `1x`, `1.25x`, `1.5x`), fullscreen, keyboard shortcuts (`Space`/`K`, `M`, `F`, `ArrowLeft`/`ArrowRight`, `Escape`), Audio Language & Subtitle track selectors, and automatic playback progress sync.
+- **Navbar Connection Monitor**: Real-time backend health indicator (`Online` / `Reconnecting...` / `Offline · Retry`) polling `/api/health` (`/?action=health` in PHP) with an inline offline warning banner and manual retry trigger.
 
-### 2. Category Browsing & Relevance Search
-- **Type & Genre Filtering**: Filter across `All`, `Movies`, and `Shows`, combined with genre tabs (`Sci-Fi`, `Thriller & Noir`, `Drama`, `Documentary`, `Family`).
+### 1b. Admin Studio CMS & Viewer Support (Primary Admin & Household Viewers)
+- **Video & Cover Authoring**: Primary non-Kids household admins (`isPrimary && !isKids`) can upload `.mp4` / `.webm` video files (up to 50 MB), upload JPEG/PNG/WebP cover artwork (up to 5 MB), paste validated `https://` cover image URLs (with SSRF/private-IP & scheme guards plus live 16:9 preview), or select existing studio media & backdrops.
+- **Video Explanation & Production Notes**: Dedicated `explanation` field for director notes, context, key timestamps, and technical breakdowns, displayed inside title details (`TitleDetailModal`) and the PHP detail/player notes panel.
+- **Catalog Authoring & Lifecycle**: Configure synopsis, cast, director, country of origin, release year, card release status badge (`New Season`, `New Episode`, `Announcement`, `Live`), maturity rating, genres (including `Animation`), audio & subtitle track lists, Featured Hero showcase, High Popularity, and Coming Soon flags, plus edit or delete custom titles.
+- **Viewer Issue Reporting & Admin Resolution**: Household viewers (including Kids profiles, scoped to rating-allowed titles) can submit playback, subtitle/audio, catalog, or account issues and view official replies via **Profile Menu → Report Issue & Support** or **Title Details → Report Issue**. Primary admins triage, search, reply to, mark `In Progress` / `Resolved`, or delete tickets in the **User Issues & Feedback** tab inside `AdminStudioView` (`#admin-issues` in PHP).
+
+### 2. Multi-Facet Category Browsing, Pagination & Relevance Search
+- **Multi-Facet Browse Filtering & Sorting**: Filter across Format (`All`, `Movies`, `Shows`), **Sort** (`Featured`, `Popular`, `Newest`, `Title A–Z`), **Country**, **Genre** (`Sci-Fi`, `Thriller & Noir`, `Drama`, `Documentary`, `Family`, `Animation`), **Release Year** (including `2023 & Older`), and **Release Status** (`All`, `New Season`, `New Episode`, `Coming Soon`), with server-backed **Load More** & numbered pagination (`page` / `limit`).
+- **Browse Grid Global Keyboard Shortcuts**: Navigate the responsive 1/2/3-column grid with `Arrow` keys, trigger playback (or upcoming detail preview) with `Enter`, open details/explanation with `I`, toggle My List with `L`, toggle Favorites with `F`, jump to search with `/`, and clear selection with `Escape` (automatically suspended inside inputs and modals).
 - **Indexed CMS Search**:
-  - **Express (`server/catalog.ts`)**: Multi-token scored relevance ranking prioritizing exact/prefix title matches over director, cast, genre, and synopsis matches.
-  - **PHP / MySQL (`php/schema.sql`, `php/src/CatalogController.php`)**: `FULLTEXT INDEX` across `(title, director, cast_list, synopsis)` queried using `MATCH(...) AGAINST(... IN BOOLEAN MODE)` with `media_genres` joins.
+  - **Express (`server/catalog.ts`)**: Multi-token scored relevance ranking prioritizing exact/prefix title matches over director, cast, country, genre, and synopsis matches.
+  - **PHP / MySQL (`php/schema.sql`, `php/src/CatalogController.php`)**: `FULLTEXT INDEX` across `(title, director, cast_list, synopsis, country)` queried using `MATCH(...) AGAINST(... IN BOOLEAN MODE)` with `media_genres` joins and allowlisted `ORDER BY` sorting.
 
 ### 3. Authentication, Profiles & Watch History
 - **Account Authentication**: Registration, Sign In, Sign Out, and single-use **Forgot Password / Reset Password** flow.
 - **Demo Household**: One-click sandboxed demo household (`Alex`, `Guest`, `Kids`, and PIN-locked `Private Vault` with PIN `1984`) without hardcoding admin passwords in client code.
 - **Multi-Profile Viewer Gate ("Who's Watching?")**: Up to 6 household profiles with avatar tones, Kids Mode (`PG` ceiling), custom maturity limits (`G`, `PG`, `PG-13`, `R`), and 4–6 digit PIN locks.
 - **Profile & Watch History View**: Update viewer name, avatar, and household display name; browse, resume, remove, or clear chronological watch history.
-- **Security Center**: Inspect and revoke active browser sessions, rotate account passwords (auto-revoking all other sessions), and review the household security audit log.
+- **Security Center & Connection Monitor**: Inspect and revoke active browser sessions, rotate account passwords (auto-revoking all other sessions), review the household security audit log, and monitor real-time backend connectivity directly from the Navbar (`Online` / `Reconnecting` / `Offline` alert banner).
+- **Admin Studio CMS (Primary Admin)**: Upload MP4/WebM videos and custom cover artwork, author **Video Explanations & Production Notes**, manage credits, audio/subtitle tracks, maturity ratings, and Coming Soon / Featured Hero flags. See [`SECURITY_ADVISOR_PROMPT.md`](./SECURITY_ADVISOR_PROMPT.md) for a reusable security audit prompt and [`ADMIN_CMS_MODERATION_PROMPT.md`](./ADMIN_CMS_MODERATION_PROMPT.md) for an Admin CMS, comment moderation, and user support prompt tailored to this architecture.
 
 ---
 
@@ -58,28 +68,35 @@ The repository includes two complete, aligned implementations:
 │   ├── types.ts                    # Shared TypeScript interfaces
 │   ├── lib/api.ts                  # Credentials-included fetch client with in-memory CSRF token
 │   ├── assets/images/              # Generated 16:9 cinema backdrop artwork
+│   ├── hooks/
+│   │   └── useBackendConnection.ts # Periodic /api/health monitor & offline recovery hook
 │   └── components/
 │       ├── AuthGate.tsx            # Sign In, Create Account, Forgot/Reset Password & Demo entry
 │       ├── ProfileGate.tsx         # "Who's Watching?" profile selector, PIN modal & profile editor
-│       ├── Navbar.tsx              # 3-zone top bar with search and profile dropdown
+│       ├── Navbar.tsx              # 3-zone top bar with category mega-menus, search, connection monitor & profile dropdown
 │       ├── HeroBanner.tsx          # Featured cinema hero showcase
 │       ├── CinemaRow.tsx           # Horizontal scrollable carousel row
-│       ├── CinemaCard.tsx          # 16:9 title card with hover quick actions & progress indicator
-│       ├── TitleDetailModal.tsx    # Film/series synopsis, credits & watchlist modal
-│       ├── VideoPlayerModal.tsx    # Ticket-authenticated HTML5 player with forensic watermark
+│       ├── CinemaCard.tsx          # 16:9 card (`row` & `browse` variants) with status badges, (i) info & quick actions
+│       ├── TitleDetailModal.tsx    # Film/series synopsis, country, video explanation, credits, tracks & Report Issue modal
+│       ├── SupportIssuesModal.tsx  # Viewer issue/feedback submission form & official admin reply tracker
+│       ├── VideoPlayerModal.tsx    # Ticket-authenticated HTML5 player with audio/subtitles & forensic watermark
 │       ├── ProfileHistoryView.tsx  # Profile info editor & chronological watch history manager
-│       └── SecurityCenterView.tsx  # Session revocation, password update & security audit log
+│       ├── SecurityCenterView.tsx  # Session revocation, password update & security audit log
+│       └── AdminStudioView.tsx     # Primary-admin CMS for videos, cover URLs/uploads, explanations & issue resolution
 └── php/
     ├── README.md                   # PHP deployment notes
-    ├── schema.sql                  # MySQL 8 / MariaDB relational schema + FULLTEXT index + favorites table
-    ├── public/index.php            # Front controller, Popular/Trending/Coming Soon grids, favorites & streaming UI
+    ├── schema.sql                  # MySQL 8 / MariaDB schema + country/release_status columns + FULLTEXT index
+    ├── public/
+    │   ├── index.php               # Front controller, mega-menus, multi-facet Browse grid, ?action=catalog & ?action=detail
+    │   ├── browse-shortcuts.js     # CSP-compliant Browse grid keyboard navigation & quick-action shortcuts
+    │   └── connection.js           # CSP-compliant Navbar backend connection monitor (/?action=health)
     └── src/
         ├── Database.php            # Hardened PDO connection (native prepares, utf8mb4)
         ├── Security.php            # Argon2id, CSRF, HMAC stream tickets, age-rating formatter, realpath guard
         ├── AuthController.php      # Register, login, logout & hashed password reset tokens
         ├── ProfileController.php   # Profile CRUD, PIN lockout & watch history queries
-        ├── CatalogController.php   # FULLTEXT CMS search, Popular/Trending/Upcoming rows, favorites & watchlist toggles
-        └── StreamController.php    # HTTP 206 byte-range streaming, upcoming-release block & AES-128 DRM key endpoint
+        ├── CatalogController.php   # FULLTEXT CMS search, multi-facet paginated browse, Admin Studio CRUD, favorites & watchlist
+        └── StreamController.php    # HTTP 206 byte-range streaming (MP4/WebM), upcoming-release block & AES-128 DRM key endpoint
 ```
 
 ---
@@ -172,7 +189,7 @@ The repository includes two complete, aligned implementations:
 | `POST` | `/api/profiles/:id/select` | Auth + CSRF | Activates profile; validates PIN & lockout policy if PIN-locked |
 | `POST` | `/api/profiles` | Auth + CSRF | Creates viewer profile (blocked for Kids profiles) |
 | `PATCH` | `/api/account/profile` | Active Profile + CSRF | Updates current profile name, avatar tone, and household display name |
-| `GET` | `/api/catalog` | Active Profile | Filters by `type`, `genre`, and scored query `q`, enforcing maturity limit |
+| `GET` | `/api/catalog` | Active Profile | Filters by `type`, `genre`, `country`, `year`, `status`, `sort`, `q`, `page`, `limit`, enforcing maturity limit (`/?action=catalog` in PHP) |
 | `GET` | `/api/catalog/upcoming` | Active Profile | Returns upcoming releases filtered by profile maturity limit (`/?action=upcoming` in PHP) |
 | `POST` | `/api/watchlist/:mediaId` | Active Profile + CSRF | Toggles My List / Remind Me entry for active profile (`/?action=toggle_watchlist` in PHP) |
 | `POST` | `/api/favorites/:mediaId` | Active Profile + CSRF | Toggles Heart favorite status distinct from My List (`/?action=toggle_favorite` in PHP) |
@@ -180,8 +197,20 @@ The repository includes two complete, aligned implementations:
 | `GET` | `/api/stream/:id?ticket=...` | Active Profile + Ticket | Streams MP4 via HTTP `206 Partial Content` after signature verification |
 | `GET` | `/api/history` | Active Profile | Returns chronological watch history for the active profile |
 | `DELETE` | `/api/history/:mediaId` | Active Profile + CSRF | Removes an entry from watch history and resume progress |
+| `GET` | `/api/health` | Public | Lightweight backend connection health check (`/?action=health` in PHP) |
 | `GET` | `/api/security/overview` | Auth (Non-Kids) | Lists active sessions, enforced controls, and security audit log |
 | `DELETE` | `/api/security/sessions/:id` | Auth + CSRF | Revokes another active session belonging to the account |
+| `GET` | `/api/admin/media` | Primary Admin | Lists studio files, backdrop presets, and custom catalog entries |
+| `POST` | `/api/admin/media/upload` | Primary Admin + CSRF | Uploads an MP4/WebM stream (max 50 MB) with magic-byte verification to `server/media/` |
+| `POST` | `/api/admin/media/upload-cover` | Primary Admin + CSRF | Uploads cover artwork (JPEG/PNG/WebP, max 5 MB) with magic-byte verification served via `/api/covers/:filename` |
+| `POST` | `/api/admin/media` | Primary Admin + CSRF | Publishes custom title with video explanation, validated `https://` or uploaded cover, metadata & track lists (`/?action=admin_create_media` in PHP) |
+| `PATCH` | `/api/admin/media/:id` | Primary Admin + CSRF | Updates metadata, cover URL, video explanation, or release flags for a custom title |
+| `DELETE` | `/api/admin/media/:id` | Primary Admin + CSRF | Deletes a custom title and cleans up custom uploaded files (`/?action=admin_delete_media` in PHP) |
+| `GET` | `/api/issues` | Active Profile | Lists household issue reports visible to the active profile (`/?action=issues` in PHP) |
+| `POST` | `/api/issues` | Active Profile + CSRF | Submits a playback, subtitle, catalog, or account issue (`/?action=submit_issue` in PHP) |
+| `GET` | `/api/admin/issues` | Primary Admin | Filters (`status`, `q`) all household viewer issue reports and summary counts |
+| `PATCH` | `/api/admin/issues/:id` | Primary Admin + CSRF | Posts an official admin reply and updates ticket status (`open`, `in_progress`, `resolved`) (`/?action=admin_resolve_issue` in PHP) |
+| `DELETE` | `/api/admin/issues/:id` | Primary Admin + CSRF | Removes an issue ticket from the household inbox |
 
 ---
 

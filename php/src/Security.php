@@ -61,7 +61,7 @@ final class Security
         header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
         header(
             "Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            . "img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
+            . "img-src 'self' https: data:; media-src 'self' blob:; form-action 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self';"
         );
     }
 
@@ -188,6 +188,57 @@ final class Security
     {
         $ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
         return substr(hash('sha256', $ip), 0, 16);
+    }
+
+    public static function validateCoverBackdropUrl(string $rawUrl): ?string
+    {
+        $trimmed = trim($rawUrl);
+        if ($trimmed === '' || strlen($trimmed) > 512) {
+            return null;
+        }
+        if (preg_match('/[\x00-\x1F\x7F\s<>"\']/', $trimmed)) {
+            return null;
+        }
+
+        if (str_starts_with($trimmed, '/assets/') && !str_contains($trimmed, '..') && !str_starts_with($trimmed, '//')) {
+            return $trimmed;
+        }
+
+        if (str_starts_with($trimmed, 'https://')) {
+            $parts = parse_url($trimmed);
+            if (!is_array($parts)) {
+                return null;
+            }
+            if (($parts['scheme'] ?? '') !== 'https' || !empty($parts['user']) || !empty($parts['pass'])) {
+                return null;
+            }
+            $host = strtolower(trim((string)($parts['host'] ?? ''), '[]'));
+            if (
+                $host === '' ||
+                $host === 'localhost' ||
+                str_ends_with($host, '.local') ||
+                str_ends_with($host, '.internal') ||
+                $host === '::1' ||
+                str_starts_with($host, 'fe80:') ||
+                str_starts_with($host, 'fc') ||
+                str_starts_with($host, 'fd')
+            ) {
+                return null;
+            }
+            if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+                $isPublic = filter_var(
+                    $host,
+                    FILTER_VALIDATE_IP,
+                    FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE
+                );
+                if ($isPublic === false) {
+                    return null;
+                }
+            }
+            return $trimmed;
+        }
+
+        return null;
     }
 
     public static function e(string $value): string

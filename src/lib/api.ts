@@ -64,3 +64,39 @@ export async function apiRequest<T>(
 
   return parsed as T;
 }
+
+export async function apiUploadBinary<T>(url: string, file: File): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': file.type || 'application/octet-stream',
+  };
+  if (inMemorySessionToken) {
+    headers['Authorization'] = `Bearer ${inMemorySessionToken}`;
+  }
+  if (inMemoryCsrfToken) {
+    headers['X-CSRF-Token'] = inMemoryCsrfToken;
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: file,
+  });
+
+  const text = await response.text();
+  let parsed: Record<string, unknown> = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+  }
+
+  if (!response.ok) {
+    const message = typeof parsed.error === 'string' ? parsed.error : `Upload failed (${response.status})`;
+    throw new ApiError(message, response.status, parsed);
+  }
+
+  return parsed as T;
+}

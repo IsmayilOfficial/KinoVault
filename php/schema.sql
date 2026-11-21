@@ -45,9 +45,11 @@ CREATE TABLE media_items (
     title VARCHAR(180) NOT NULL,
     tagline VARCHAR(255) NOT NULL,
     synopsis TEXT NOT NULL,
+    explanation TEXT NULL,
     director VARCHAR(120) NOT NULL,
     cast_list VARCHAR(512) NOT NULL,
     release_year SMALLINT UNSIGNED NOT NULL,
+    country VARCHAR(64) NOT NULL DEFAULT 'United States',
     duration_label VARCHAR(32) NOT NULL,
     duration_seconds INT UNSIGNED NOT NULL,
     maturity_rating ENUM('G','PG','PG-13','R') NOT NULL DEFAULT 'PG-13',
@@ -55,20 +57,23 @@ CREATE TABLE media_items (
     audio_format VARCHAR(32) NOT NULL DEFAULT 'Dolby Atmos',
     audio_tracks_json JSON NULL,
     subtitle_tracks_json JSON NULL,
-    backdrop_url VARCHAR(255) NOT NULL,
+    backdrop_url VARCHAR(512) NOT NULL,
     media_filename VARCHAR(180) NULL,
     drm_key_id CHAR(32) NULL,
     is_featured TINYINT(1) NOT NULL DEFAULT 0,
+    is_custom TINYINT(1) NOT NULL DEFAULT 0,
     trending_rank TINYINT UNSIGNED NULL,
     view_count INT UNSIGNED NOT NULL DEFAULT 0,
     popularity_score TINYINT UNSIGNED NOT NULL DEFAULT 0,
     is_upcoming TINYINT(1) NOT NULL DEFAULT 0,
     release_date_label VARCHAR(32) NULL,
+    release_status ENUM('new_season','new_episode','announcement','live') NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     INDEX idx_media_type_rating (media_type, maturity_rating),
+    INDEX idx_media_country_year (country, release_year),
     INDEX idx_media_popular (is_upcoming, popularity_score DESC, view_count DESC),
     INDEX idx_media_trending (is_upcoming, trending_rank),
-    FULLTEXT INDEX ft_media_search (title, director, cast_list, synopsis)
+    FULLTEXT INDEX ft_media_search (title, director, cast_list, country, synopsis)
 ) ENGINE=InnoDB;
 
 CREATE TABLE genres (
@@ -125,4 +130,25 @@ CREATE TABLE security_audit_log (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_audit_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_audit_user_time (user_id, created_at DESC)
+) ENGINE=InnoDB;
+
+CREATE TABLE user_issues (
+    id CHAR(36) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    profile_id CHAR(36) NOT NULL,
+    profile_name VARCHAR(32) NOT NULL,
+    media_id VARCHAR(64) NULL,
+    media_title VARCHAR(180) NULL,
+    category ENUM('playback','subtitles_audio','catalog','account','feedback') NOT NULL DEFAULT 'feedback',
+    subject VARCHAR(120) NOT NULL,
+    message TEXT NOT NULL,
+    status ENUM('open','in_progress','resolved') NOT NULL DEFAULT 'open',
+    admin_reply TEXT NULL,
+    resolved_by_name VARCHAR(32) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    resolved_at DATETIME NULL,
+    CONSTRAINT fk_issue_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_issue_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    INDEX idx_issue_user_status (user_id, status, updated_at DESC)
 ) ENGINE=InnoDB;

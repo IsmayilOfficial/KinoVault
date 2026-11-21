@@ -1,6 +1,38 @@
 export type MaturityRating = 'G' | 'PG' | 'PG-13' | 'R';
 export type AvatarKey = 'crimson' | 'obsidian' | 'cobalt' | 'amber' | 'emerald' | 'silver';
 export type MediaType = 'movie' | 'show';
+export type ReleaseStatus = 'new_season' | 'new_episode' | 'announcement' | 'live';
+export type CatalogSort = 'featured' | 'popular' | 'newest' | 'title';
+export type IssueCategory = 'playback' | 'subtitles_audio' | 'catalog' | 'account' | 'feedback';
+export type IssueStatus = 'open' | 'in_progress' | 'resolved';
+
+export interface UserIssueItem {
+  id: string;
+  accountId: string;
+  profileId: string;
+  profileName: string;
+  mediaId: string | null;
+  mediaTitle: string | null;
+  category: IssueCategory;
+  subject: string;
+  message: string;
+  status: IssueStatus;
+  adminReply: string;
+  resolvedByProfileName: string | null;
+  createdAt: number;
+  updatedAt: number;
+  resolvedAt: number | null;
+}
+
+export interface UserIssuesResponse {
+  issues: UserIssueItem[];
+  counts: {
+    open: number;
+    inProgress: number;
+    resolved: number;
+    total: number;
+  };
+}
 
 export interface AccountInfo {
   id: string;
@@ -48,9 +80,11 @@ export interface MediaItem {
   title: string;
   tagline: string;
   synopsis: string;
+  explanation?: string;
   director: string;
   cast: string[];
   year: number;
+  country: string;
   durationLabel: string;
   durationSeconds: number;
   maturityRating: MaturityRating;
@@ -70,17 +104,63 @@ export interface MediaItem {
   lastWatchedAt: number;
   isUpcoming?: boolean;
   releaseDateLabel?: string | null;
+  releaseStatus?: ReleaseStatus | null;
+  isCustom?: boolean;
 }
 
 export interface CatalogResponse {
   genres: string[];
+  countries: string[];
+  years: number[];
   items: MediaItem[];
   totalAllowedCount: number;
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
 }
 
 export interface UpcomingCatalogResponse {
   items: MediaItem[];
   totalAllowedCount: number;
+}
+
+export interface AdminMediaItemSummary {
+  id: string;
+  title: string;
+  mediaType: MediaType;
+  seasonsLabel: string | null;
+  tagline: string;
+  synopsis: string;
+  explanation: string;
+  director: string;
+  cast: string[];
+  year: number;
+  country: string;
+  durationLabel: string;
+  durationSeconds: number;
+  maturityRating: MaturityRating;
+  genres: string[];
+  quality: '4K HDR' | '1080p HD';
+  audio: 'Dolby Atmos' | '5.1 Surround';
+  audioTracks: AudioTrackOption[];
+  subtitleTracks: SubtitleTrackOption[];
+  backdropUrl: string;
+  mediaFilename: string | null;
+  featured: boolean;
+  popularityScore: number;
+  viewCount: number;
+  isUpcoming: boolean;
+  releaseDateLabel: string | null;
+  releaseStatus: ReleaseStatus | null;
+  isCustom: boolean;
+}
+
+export interface AdminMediaOverviewResponse {
+  items: AdminMediaItemSummary[];
+  genres: string[];
+  studioVideos: string[];
+  curatedBackdrops: { label: string; url: string }[];
 }
 
 export interface WatchHistoryEntry {

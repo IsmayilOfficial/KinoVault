@@ -5,7 +5,7 @@ import {
   getDisplayAgeRating,
   isRatingAllowed,
 } from '../lib/maturity';
-import type { MaturityRating, MediaItem } from '../types';
+import type { MaturityRating, MediaItem, ReleaseStatus } from '../types';
 
 interface CinemaCardProps {
   item: MediaItem;
@@ -15,7 +15,16 @@ interface CinemaCardProps {
   onToggleFavorite?: (item: MediaItem) => void;
   rankNumber?: number | null;
   maxRating?: MaturityRating;
+  variant?: 'row' | 'browse';
+  isKeyboardSelected?: boolean;
 }
+
+const STATUS_BADGE_MAP: Record<ReleaseStatus, { label: string; dotClass: string }> = {
+  new_season: { label: 'New Season', dotClass: 'bg-[#E50914]' },
+  new_episode: { label: 'New Episode', dotClass: 'bg-emerald-400' },
+  announcement: { label: 'Announcement', dotClass: 'bg-amber-400' },
+  live: { label: 'Live', dotClass: 'bg-[#E50914]' },
+};
 
 export function CinemaCard({
   item,
@@ -25,6 +34,8 @@ export function CinemaCard({
   onToggleFavorite,
   rankNumber,
   maxRating,
+  variant = 'row',
+  isKeyboardSelected = false,
 }: CinemaCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [localFavorite, setLocalFavorite] = useState(Boolean(item.isFavorite));
@@ -34,22 +45,34 @@ export function CinemaCard({
   }
 
   const isFavorited = onToggleFavorite ? Boolean(item.isFavorite) : localFavorite;
-
   const progressPct =
     item.progressSeconds > 0 && item.durationSeconds > 0
       ? Math.min(100, Math.round((item.progressSeconds / item.durationSeconds) * 100))
       : 0;
   const isUpcoming = Boolean(item.isUpcoming);
   const ageRatingLabel = getDisplayAgeRating(item.maturityRating, item.mediaType);
+  const statusMeta = item.releaseStatus ? STATUS_BADGE_MAP[item.releaseStatus] : null;
+  const isBrowse = variant === 'browse';
 
   return (
-    <article className="group relative flex flex-col shrink-0 w-full">
+    <article
+      data-media-id={item.id}
+      data-keyboard-selected={isKeyboardSelected ? 'true' : undefined}
+      aria-selected={isBrowse ? isKeyboardSelected : undefined}
+      className="group relative flex flex-col shrink-0 w-full"
+    >
       {/* 16:9 Thumbnail Frame */}
-      <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-[#12141A] border border-white/10 transition-transform duration-200 group-hover:scale-[1.02]">
+      <div
+        className={`kv-card-frame relative aspect-video w-full rounded-xl overflow-hidden bg-[#12141A] transition-transform duration-150 ${
+          isKeyboardSelected
+            ? 'border-2 border-[#E50914] ring-2 ring-white ring-offset-2 ring-offset-[#08090B] scale-[1.02] shadow-2xl shadow-black/75'
+            : 'border border-white/10 group-hover:scale-[1.02]'
+        }`}
+      >
         <button
           type="button"
           onClick={() => (isUpcoming ? onMoreInfo(item) : onPlay(item))}
-          className="block w-full h-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
+          className="block w-full h-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
           aria-label={isUpcoming ? `View upcoming details for ${item.title}` : `Play ${item.title}`}
         >
           {!imgFailed ? (
@@ -59,7 +82,9 @@ export function CinemaCard({
               referrerPolicy="no-referrer"
               loading="lazy"
               onError={() => setImgFailed(true)}
-              className="w-full h-full object-cover transition-opacity duration-200 group-hover:opacity-80"
+              className={`w-full h-full object-cover transition-opacity duration-200 ${
+                isKeyboardSelected ? 'opacity-80' : 'group-hover:opacity-75'
+              }`}
             />
           ) : (
             <div className="w-full h-full bg-gradient-to-br from-[#1D2029] to-[#0B0C10] flex flex-col items-center justify-center p-4 text-center">
@@ -68,8 +93,12 @@ export function CinemaCard({
             </div>
           )}
 
-          {/* Subtle bottom gradient for hover actions & progress bar */}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent opacity-60 group-hover:opacity-95 transition-opacity" />
+          {/* Subtle bottom gradient for hover actions, status badge & progress bar */}
+          <div
+            className={`absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent transition-opacity ${
+              isKeyboardSelected ? 'opacity-95' : 'opacity-65 group-hover:opacity-95'
+            }`}
+          />
 
           {isUpcoming ? (
             <span className="absolute top-2.5 left-3 font-mono-code text-[11px] font-medium text-white bg-black/75 border border-white/15 px-2 py-0.5 rounded inline-flex items-center gap-1.5">
@@ -81,10 +110,48 @@ export function CinemaCard({
               #{rankNumber}
             </span>
           ) : null}
+
+          {/* Centered Play Affordance on Browse Cards (and on hover / keyboard selection) */}
+          {isBrowse && (
+            <span
+              aria-hidden="true"
+              className={`absolute inset-0 flex items-center justify-center pointer-events-none transition-opacity duration-150 ${
+                isKeyboardSelected
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+              }`}
+            >
+              <span className="w-12 h-12 rounded-full bg-[#E50914] text-white shadow-xl flex items-center justify-center ring-4 ring-black/40">
+                {isUpcoming ? (
+                  <Info className="w-5 h-5" />
+                ) : (
+                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                )}
+              </span>
+            </span>
+          )}
         </button>
 
-        {/* Top-Right Overlays: Heart Favorite Toggle + Age Rating Badge */}
+        {/* Top-Right Overlays: Info (i) + Heart Favorite Toggle + Age Rating Badge */}
         <div className="absolute top-2.5 right-3 z-10 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onMoreInfo(item);
+            }}
+            aria-label={`Details and video explanation for ${item.title}`}
+            title="Title details & explanation"
+            data-testid={`info-toggle-${item.id}`}
+            className={`p-1.5 rounded-full border backdrop-blur-sm transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+              isBrowse
+                ? 'bg-black/70 border-white/20 text-white/90 hover:text-white hover:border-white/45'
+                : 'bg-black/65 border-white/15 text-white/85 hover:text-white hover:border-white/35 opacity-85 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100'
+            }`}
+          >
+            <Info className="w-3.5 h-3.5" />
+          </button>
+
           <button
             type="button"
             onClick={(e) => {
@@ -123,26 +190,49 @@ export function CinemaCard({
           </span>
         </div>
 
-        {/* Quick Action Overlay on Hover */}
-        <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150 pointer-events-none group-hover:pointer-events-auto">
-          {isUpcoming ? (
-            <button
-              type="button"
-              onClick={() => onMoreInfo(item)}
-              className="px-3 py-1.5 bg-white text-[#08090B] hover:bg-[#E5E7EB] text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Info className="w-3.5 h-3.5" />
-              Preview Details
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onPlay(item)}
-              className="px-3 py-1.5 bg-white text-[#08090B] hover:bg-[#E5E7EB] text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              {progressPct > 0 ? 'Resume' : 'Play'}
-            </button>
+        {/* Bottom-Right Release Status Badge */}
+        {statusMeta && (
+          <span
+            data-testid={`status-badge-${item.id}`}
+            className={`pointer-events-none absolute bottom-2.5 right-3 z-10 inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#08090B]/90 border border-white/20 text-[10px] font-mono-code font-semibold uppercase tracking-wider text-white transition-opacity ${
+              isBrowse ? 'opacity-100' : 'opacity-100 group-hover:opacity-0'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} aria-hidden="true" />
+            {statusMeta.label}
+          </span>
+        )}
+
+        {/* Quick Action Overlay on Hover / Keyboard Selection */}
+        <div
+          className={`absolute bottom-2.5 left-3 ${
+            isBrowse ? 'right-auto' : 'right-3'
+          } flex items-center justify-between gap-2 transition-opacity duration-150 ${
+            isKeyboardSelected
+              ? 'opacity-100 pointer-events-auto'
+              : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100 pointer-events-none group-hover:pointer-events-auto'
+          }`}
+        >
+          {!isBrowse && (
+            isUpcoming ? (
+              <button
+                type="button"
+                onClick={() => onMoreInfo(item)}
+                className="px-3 py-1.5 bg-white text-[#08090B] hover:bg-[#E5E7EB] text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Info className="w-3.5 h-3.5" />
+                Preview Details
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onPlay(item)}
+                className="px-3 py-1.5 bg-white text-[#08090B] hover:bg-[#E5E7EB] text-xs font-semibold rounded-md inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                {progressPct > 0 ? 'Resume' : 'Play'}
+              </button>
+            )
           )}
 
           <div className="flex items-center gap-1.5">
@@ -167,33 +257,31 @@ export function CinemaCard({
                     ? 'Remove from My List'
                     : 'Add to My List'
               }
-              className="p-1.5 rounded-md bg-black/70 hover:bg-black text-white border border-white/20 transition-colors"
+              className="px-2.5 py-1.5 rounded-md bg-black/80 hover:bg-black text-white text-[11px] font-medium border border-white/20 inline-flex items-center gap-1 transition-colors"
             >
               {item.inWatchlist ? (
-                <Check className="w-3.5 h-3.5 text-[#E50914]" />
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#E50914]" />
+                  {isBrowse && <span>{isUpcoming ? 'Reminder Set' : 'In List'}</span>}
+                </>
               ) : isUpcoming ? (
-                <Bell className="w-3.5 h-3.5" />
+                <>
+                  <Bell className="w-3.5 h-3.5" />
+                  {isBrowse && <span>Remind Me</span>}
+                </>
               ) : (
-                <Plus className="w-3.5 h-3.5" />
+                <>
+                  <Plus className="w-3.5 h-3.5" />
+                  {isBrowse && <span>My List</span>}
+                </>
               )}
             </button>
-            {!isUpcoming && (
-              <button
-                type="button"
-                onClick={() => onMoreInfo(item)}
-                aria-label={`Details for ${item.title}`}
-                title="More details"
-                className="p-1.5 rounded-md bg-black/70 hover:bg-black text-white border border-white/20 transition-colors"
-              >
-                <Info className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
         </div>
 
         {/* Continue Watching Progress Track */}
         {progressPct > 0 && (
-          <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
+          <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20 z-20">
             <div className="h-full bg-[#E50914]" style={{ width: `${progressPct}%` }} />
           </div>
         )}
@@ -204,20 +292,38 @@ export function CinemaCard({
         <button
           type="button"
           onClick={() => onMoreInfo(item)}
-          className="text-left text-sm font-medium text-[#F5F5F7] hover:text-white truncate focus:outline-none"
+          className={`text-left text-sm truncate focus:outline-none transition-colors ${
+            isKeyboardSelected
+              ? 'font-semibold text-white underline decoration-[#E50914] decoration-2 underline-offset-4'
+              : 'font-medium text-[#F5F5F7] hover:text-white'
+          }`}
         >
           {item.title}
         </button>
-        <span className="text-[11px] text-[#9CA3AF] shrink-0 uppercase tracking-wider">
+        <span
+          className={`font-mono-code text-[11px] shrink-0 uppercase tracking-wider transition-colors ${
+            isKeyboardSelected ? 'text-[#D1D5DB]' : 'text-[#9CA3AF]'
+          }`}
+        >
           {item.mediaType === 'show' ? 'Series' : 'Film'}
         </span>
       </div>
-      <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#9CA3AF] truncate">
-        <span>{item.year}</span>
+      <div
+        className={`mt-0.5 flex items-center gap-1.5 text-xs truncate transition-colors ${
+          isKeyboardSelected ? 'text-[#D1D5DB]' : 'text-[#9CA3AF]'
+        }`}
+      >
+        <span className="font-mono-code tabular-nums">{item.year}</span>
+        {isBrowse && item.country && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span className="truncate">{item.country}</span>
+          </>
+        )}
         <span aria-hidden="true">·</span>
         <span className="truncate">{item.genres[0]}</span>
         <span aria-hidden="true">·</span>
-        <span className="shrink-0">{item.durationLabel}</span>
+        <span className="shrink-0 font-mono-code tabular-nums">{item.durationLabel}</span>
       </div>
     </article>
   );

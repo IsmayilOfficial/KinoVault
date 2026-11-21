@@ -41,3 +41,10 @@
     scroll-behavior: auto !important;
   }
 }
+
+@media (forced-colors: active) {
+  [data-keyboard-selected="true"] .kv-card-frame {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+}
