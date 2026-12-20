@@ -8,6 +8,7 @@ final class CatalogController
     private const ALLOWED_RELEASE_STATUSES = ['new_season', 'new_episode', 'announcement', 'live'];
     private const ALLOWED_ISSUE_CATEGORIES = ['playback', 'subtitles_audio', 'catalog', 'account', 'feedback'];
     private const ALLOWED_ISSUE_STATUSES = ['open', 'in_progress', 'resolved'];
+    private const ALLOWED_ACTIVITY_ACTIONS = ['added', 'updated', 'deleted', 'image_changed', 'video_uploaded'];
 
     private static function allowedRatings(string $maxRating): array
     {
@@ -614,6 +615,48 @@ final class CatalogController
                 ':ip' => Security::clientIpHash(),
             ]);
 
+            if (!empty($uploadedVideo['tmp_name']) && $mediaFilename !== null) {
+                self::recordMediaActivity(
+                    $pdo,
+                    $userId,
+                    (string)($profile['name'] ?? 'Admin'),
+                    'video_uploaded',
+                    $mediaId,
+                    $mediaFilename,
+                    "Uploaded studio video stream {$mediaFilename}.",
+                    [
+                        [
+                            'field' => 'media_filename',
+                            'label' => 'Video File',
+                            'previousValue' => 'None',
+                            'nextValue' => $mediaFilename,
+                        ],
+                    ],
+                    false,
+                    null,
+                    null
+                );
+            }
+
+            self::recordMediaActivity(
+                $pdo,
+                $userId,
+                (string)($profile['name'] ?? 'Admin'),
+                'added',
+                $mediaId,
+                $title,
+                "Published \"{$title}\" ({$year}, {$maturityRating}" . ($isUpcoming === 1 ? ', Coming Soon' : '') . ').',
+                [
+                    ['field' => 'title', 'label' => 'Title', 'previousValue' => '—', 'nextValue' => $title],
+                    ['field' => 'genre', 'label' => 'Genre', 'previousValue' => '—', 'nextValue' => $genreName],
+                    ['field' => 'maturity_rating', 'label' => 'Maturity Rating', 'previousValue' => '—', 'nextValue' => $maturityRating],
+                    ['field' => 'backdrop_url', 'label' => 'Cover Image', 'previousValue' => '—', 'nextValue' => $backdropUrl],
+                ],
+                true,
+                null,
+                $backdropUrl
+            );
+
             $pdo->commit();
             return ['ok' => true, 'status' => 201, 'media_id' => $mediaId];
         } catch (\Throwable $e) {
@@ -654,6 +697,25 @@ final class CatalogController
             ':detail' => mb_substr("Deleted custom title \"{$media['title']}\".", 0, 255),
             ':ip' => Security::clientIpHash(),
         ]);
+
+        $prevBackdrop = !empty($media['backdrop_url']) ? (string)$media['backdrop_url'] : null;
+        self::recordMediaActivity(
+            $pdo,
+            $userId,
+            (string)($profile['name'] ?? 'Admin'),
+            'deleted',
+            $mediaId,
+            (string)$media['title'],
+            "Deleted \"{$media['title']}\" ({$media['release_year']}, {$media['maturity_rating']}) from the library.",
+            [
+                ['field' => 'title', 'label' => 'Title', 'previousValue' => (string)$media['title'], 'nextValue' => 'Deleted'],
+                ['field' => 'media_type', 'label' => 'Format', 'previousValue' => ($media['media_type'] ?? 'movie') === 'show' ? 'Series' : 'Film', 'nextValue' => 'Removed'],
+                ['field' => 'backdrop_url', 'label' => 'Cover Image', 'previousValue' => $prevBackdrop ?? 'None', 'nextValue' => 'Removed'],
+            ],
+            false,
+            $prevBackdrop,
+            null
+        );
 
         return ['ok' => true, 'status' => 200];
     }
@@ -788,5 +850,236 @@ final class CatalogController
         ]);
 
         return ['ok' => true, 'status' => 200];
+    }
+
+    private static function recordMediaActivity(
+        \PDO $pdo,
+        string $userId,
+        string $adminProfileName,
+        string $actionType,
+        ?string $mediaId,
+        string $mediaTitle,
+        string $summary,
+        array $changedFields,
+        bool $imageChanged,
+        ?string $previousImageUrl,
+        ?string $nextImageUrl
+    ): void {
+        if (!in_array($actionType, self::ALLOWED_ACTIVITY_ACTIONS, true)) {
+            return;
+        }
+        $pdo->prepare(
+            'INSERT INTO media_activity_log
+             (id, user_id, admin_account_id, admin_profile_name, action_type, media_id, media_title,
+              summary, changed_fields_json, image_changed, previous_image_url, next_image_url)
+             VALUES
+             (:id, :uid, :aid, :pname, :action, :mid, :mtitle,
+              :summary, :diffs, :img_changed, :prev_img, :next_img)'
+        )->execute([
+            ':id' => bin2hex(random_bytes(16)),
+            ':uid' => $userId,
+            ':aid' => $userId,
+            ':pname' => mb_substr(trim($adminProfileName) ?: 'Admin', 0, 32),
+            ':action' => $actionType,
+            ':mid' => $mediaId,
+            ':mtitle' => mb_substr(trim($mediaTitle), 0, 180),
+            ':summary' => mb_substr(trim($summary), 0, 255),
+            ':diffs' => json_encode(array_values($changedFields), JSON_UNESCAPED_SLASHES) ?: '[]',
+            ':img_changed' => $imageChanged ? 1 : 0,
+            ':prev_img' => $previousImageUrl !== null ? mb_substr($previousImageUrl, 0, 512) : null,
+            ':next_img' => $nextImageUrl !== null ? mb_substr($nextImageUrl, 0, 512) : null,
+        ]);
+    }
+
+    public static function updateCustomMedia(string $userId, array $profile, string $mediaId, array $input): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $existing = self::findById($mediaId);
+        if (!$existing || empty($existing['is_custom'])) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Custom media item not found.'];
+        }
+
+        $nextTitle = trim(strip_tags((string)($input['title'] ?? $existing['title'])));
+        if (mb_strlen($nextTitle) < 2) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Title must be at least 2 characters.'];
+        }
+        $nextRating = (string)($input['maturity_rating'] ?? $existing['maturity_rating']);
+        if (!array_key_exists($nextRating, Security::MATURITY_ORDER)) {
+            $nextRating = (string)$existing['maturity_rating'];
+        }
+        $nextDirector = trim(strip_tags((string)($input['director'] ?? $existing['director']))) ?: (string)$existing['director'];
+        $rawBackdrop = trim((string)($input['backdrop_url'] ?? ''));
+        $nextBackdrop = (string)$existing['backdrop_url'];
+        if ($rawBackdrop !== '') {
+            $checked = Security::validateCoverBackdropUrl($rawBackdrop);
+            if ($checked === null) {
+                return ['ok' => false, 'status' => 400, 'error' => 'Cover image URL must be a valid https:// link or /assets/ path.'];
+            }
+            $nextBackdrop = $checked;
+        }
+
+        $diffs = [];
+        $push = static function (string $field, string $label, string $prev, string $next) use (&$diffs): void {
+            if ($prev !== $next) {
+                $diffs[] = [
+                    'field' => $field,
+                    'label' => $label,
+                    'previousValue' => mb_strlen($prev) > 96 ? mb_substr($prev, 0, 95) . '…' : $prev,
+                    'nextValue' => mb_strlen($next) > 96 ? mb_substr($next, 0, 95) . '…' : $next,
+                ];
+            }
+        };
+        $push('title', 'Title', (string)$existing['title'], $nextTitle);
+        $push('director', 'Director', (string)$existing['director'], $nextDirector);
+        $push('maturity_rating', 'Maturity Rating', (string)$existing['maturity_rating'], $nextRating);
+        $imageChanged = (string)$existing['backdrop_url'] !== $nextBackdrop;
+        if ($imageChanged) {
+            $push('backdrop_url', 'Cover Image', (string)$existing['backdrop_url'], $nextBackdrop);
+        }
+
+        $onlyImage = $imageChanged && count($diffs) === 1;
+        $actionType = $onlyImage ? 'image_changed' : 'updated';
+        $summary = count($diffs) === 0
+            ? "Saved \"{$nextTitle}\" with no field changes."
+            : ($onlyImage
+                ? "Replaced cover image for \"{$nextTitle}\"."
+                : 'Updated ' . implode(', ', array_column($diffs, 'label')) . " on \"{$nextTitle}\".");
+
+        $pdo = Database::connection();
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'UPDATE media_items
+                 SET title = :title, director = :director, maturity_rating = :rating, backdrop_url = :backdrop
+                 WHERE id = :id AND is_custom = 1'
+            )->execute([
+                ':title' => mb_substr($nextTitle, 0, 180),
+                ':director' => mb_substr($nextDirector, 0, 120),
+                ':rating' => $nextRating,
+                ':backdrop' => mb_substr($nextBackdrop, 0, 512),
+                ':id' => $mediaId,
+            ]);
+
+            self::recordMediaActivity(
+                $pdo,
+                $userId,
+                (string)($profile['name'] ?? 'Admin'),
+                $actionType,
+                $mediaId,
+                $nextTitle,
+                $summary,
+                $diffs,
+                $imageChanged,
+                $imageChanged ? (string)$existing['backdrop_url'] : null,
+                $imageChanged ? $nextBackdrop : null
+            );
+
+            $pdo->prepare(
+                'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+                 VALUES (:id, :uid, :ev, :detail, :ip)'
+            )->execute([
+                ':id' => bin2hex(random_bytes(16)),
+                ':uid' => $userId,
+                ':ev' => $onlyImage ? 'MEDIA_IMAGE_CHANGED' : 'MEDIA_UPDATED',
+                ':detail' => mb_substr($summary, 0, 255),
+                ':ip' => Security::clientIpHash(),
+            ]);
+
+            $pdo->commit();
+            return ['ok' => true, 'status' => 200];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to update media entry.'];
+        }
+    }
+
+    public static function listMediaActivity(
+        string $userId,
+        array $profile,
+        string $actionFilter = 'all',
+        string $search = ''
+    ): array {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return [
+                'ok' => false,
+                'status' => 403,
+                'entries' => [],
+                'counts' => [
+                    'all' => 0,
+                    'added' => 0,
+                    'updated' => 0,
+                    'deleted' => 0,
+                    'image_changed' => 0,
+                    'video_uploaded' => 0,
+                ],
+            ];
+        }
+
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare(
+            'SELECT * FROM media_activity_log
+             WHERE user_id = ?
+             ORDER BY created_at DESC
+             LIMIT 200'
+        );
+        $stmt->execute([$userId]);
+        $rows = $stmt->fetchAll();
+
+        $counts = [
+            'all' => count($rows),
+            'added' => 0,
+            'updated' => 0,
+            'deleted' => 0,
+            'image_changed' => 0,
+            'video_uploaded' => 0,
+        ];
+
+        $normalizedFilter = in_array($actionFilter, self::ALLOWED_ACTIVITY_ACTIONS, true) ? $actionFilter : 'all';
+        $q = mb_strtolower(trim(strip_tags($search)));
+        $entries = [];
+
+        foreach ($rows as $row) {
+            $type = (string)($row['action_type'] ?? 'updated');
+            if (array_key_exists($type, $counts)) {
+                $counts[$type]++;
+            }
+            if ($normalizedFilter !== 'all' && $type !== $normalizedFilter) {
+                continue;
+            }
+            $decodedDiffs = json_decode((string)($row['changed_fields_json'] ?? '[]'), true);
+            $diffs = is_array($decodedDiffs) ? $decodedDiffs : [];
+            if ($q !== '') {
+                $diffText = implode(' ', array_map(
+                    static fn($d): string => is_array($d)
+                        ? (($d['label'] ?? '') . ' ' . ($d['previousValue'] ?? '') . ' ' . ($d['nextValue'] ?? ''))
+                        : '',
+                    $diffs
+                ));
+                $haystack = mb_strtolower(
+                    (string)($row['media_title'] ?? '') . ' '
+                    . (string)($row['summary'] ?? '') . ' '
+                    . (string)($row['admin_profile_name'] ?? '') . ' '
+                    . (string)($row['admin_account_id'] ?? '') . ' '
+                    . $type . ' '
+                    . $diffText
+                );
+                if (mb_strpos($haystack, $q) === false) {
+                    continue;
+                }
+            }
+            $row['changed_fields'] = $diffs;
+            $entries[] = $row;
+        }
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'entries' => $entries,
+            'counts' => $counts,
+        ];
     }
 }

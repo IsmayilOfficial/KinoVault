@@ -152,3 +152,23 @@ CREATE TABLE user_issues (
     CONSTRAINT fk_issue_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
     INDEX idx_issue_user_status (user_id, status, updated_at DESC)
 ) ENGINE=InnoDB;
+
+CREATE TABLE media_activity_log (
+    id CHAR(36) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    admin_account_id CHAR(36) NOT NULL,
+    admin_profile_name VARCHAR(32) NOT NULL,
+    action_type ENUM('added','updated','deleted','image_changed','video_uploaded') NOT NULL,
+    media_id VARCHAR(64) NULL,
+    media_title VARCHAR(180) NOT NULL,
+    summary VARCHAR(255) NOT NULL,
+    changed_fields_json JSON NOT NULL,
+    image_changed TINYINT(1) NOT NULL DEFAULT 0,
+    previous_image_url VARCHAR(512) NULL,
+    next_image_url VARCHAR(512) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_activity_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_activity_user_time (user_id, created_at DESC),
+    INDEX idx_activity_user_action (user_id, action_type, created_at DESC)
+) ENGINE=InnoDB;
+

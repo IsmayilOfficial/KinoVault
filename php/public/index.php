@@ -249,6 +249,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to publish title.';
+    } elseif ($action === 'admin_update_media' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::updateCustomMedia(
+            $userId,
+            $active,
+            (string)($_POST['media_id'] ?? ''),
+            $_POST
+        );
+        if ($res['ok']) {
+            header('Location: /?action=home&updated=1#admin-activity');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to update custom title.';
     } elseif ($action === 'admin_delete_media' && $userId && $profileId) {
         $active = ProfileController::getActiveProfile($userId, $profileId);
         if (!$active) {
@@ -430,6 +447,35 @@ if ($action === 'issues' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()
     exit;
 }
 
+$activityActionFilter = (string)($_GET['activity_action'] ?? 'all');
+$activitySearch = trim((string)($_GET['activity_q'] ?? ''));
+$mediaActivityResult = $isPrimaryAdminProfile
+    ? CatalogController::listMediaActivity($userId, $activeProfile, $activityActionFilter, $activitySearch)
+    : [
+        'ok' => false,
+        'entries' => [],
+        'counts' => ['all' => 0, 'added' => 0, 'updated' => 0, 'deleted' => 0, 'image_changed' => 0, 'video_uploaded' => 0],
+    ];
+
+if ($action === 'activity' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    if (!$isPrimaryAdminProfile) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Primary household admin profile required.']);
+        exit;
+    }
+    echo json_encode([
+        'entries' => $mediaActivityResult['entries'],
+        'counts' => $mediaActivityResult['counts'],
+    ]);
+    exit;
+}
+
 $csrf = Security::e(Security::csrfToken());
 
 $buildBrowseUrl = static function (array $overrides = []) use (
@@ -574,6 +620,22 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
             </button>
           </form>
           <?php if ($isAdmin && $isCustom): ?>
+            <details style="width:100%;margin-top:4px;">
+              <summary class="btn btn-secondary" style="display:inline-flex;list-style:none;cursor:pointer;">Edit Metadata &amp; Cover</summary>
+              <form method="post" action="/?action=admin_update_media" style="display:flex;flex-direction:column;gap:8px;margin-top:8px;padding:10px;border-radius:8px;background:#0B0D12;border:1px solid rgba(255,255,255,0.1);">
+                <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>" />
+                <input type="hidden" name="media_id" value="<?= Security::e((string)$item['id']) ?>" />
+                <input type="text" name="title" required minlength="2" maxlength="180" value="<?= Security::e((string)$item['title']) ?>" aria-label="Title" placeholder="Title" />
+                <input type="text" name="director" maxlength="120" value="<?= Security::e((string)($item['director'] ?? 'In-House Studio')) ?>" aria-label="Director" placeholder="Director" />
+                <select name="maturity_rating" aria-label="Maturity rating">
+                  <?php foreach (['G', 'PG', 'PG-13', 'R'] as $rOpt): ?>
+                    <option value="<?= $rOpt ?>" <?= ((string)$item['maturity_rating']) === $rOpt ? 'selected' : '' ?>><?= $rOpt ?></option>
+                  <?php endforeach; ?>
+                </select>
+                <input type="text" name="backdrop_url" maxlength="512" value="<?= Security::e((string)$item['backdrop_url']) ?>" aria-label="Cover Image URL" placeholder="https://... or /assets/..." />
+                <button type="submit" class="btn">Save Changes</button>
+              </form>
+            </details>
             <form method="post" action="/?action=admin_delete_media" style="margin:0;">
               <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>" />
               <input type="hidden" name="media_id" value="<?= Security::e((string)$item['id']) ?>" />
@@ -681,6 +743,18 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
     .cover-preview-status.ok { color: #6EE7B7; }
     .cover-preview-status.warn { color: #FDE68A; }
     .cover-preview-status.err { color: #FCA5A5; }
+    .activity-list { border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; background: #0B0D12; overflow: hidden; }
+    .activity-row { padding: 14px 16px; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .activity-row:last-child { border-bottom: 0; }
+    .activity-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; border: 1px solid rgba(255,255,255,0.2); }
+    .activity-badge.act-added { color: #6EE7B7; border-color: rgba(52,211,153,0.45); background: rgba(16,185,129,0.12); }
+    .activity-badge.act-updated { color: #BAE6FD; border-color: rgba(56,189,248,0.45); background: rgba(14,165,233,0.12); }
+    .activity-badge.act-image_changed, .activity-badge.act-video_uploaded { color: #FDE68A; border-color: rgba(251,191,36,0.45); background: rgba(245,158,11,0.12); }
+    .activity-badge.act-deleted { color: #FCA5A5; border-color: rgba(229,9,20,0.5); background: rgba(229,9,20,0.14); }
+    .activity-diff-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
+    .activity-diff-table th { text-align: left; color: #9CA3AF; font-weight: 600; padding: 6px 10px 6px 0; border-bottom: 1px solid rgba(255,255,255,0.1); }
+    .activity-diff-table td { padding: 6px 10px 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: top; word-break: break-word; }
+    .activity-thumb { width: 104px; aspect-ratio: 16 / 9; border-radius: 6px; object-fit: cover; border: 1px solid rgba(255,255,255,0.14); background: #161820; }
     input, select, textarea { background: #0C0E13; color: #fff; border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 8px 12px; font-family: inherit; font-size: 13px; }
   </style>
   <script src="/connection.js" defer></script>
@@ -782,6 +856,9 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           <a href="#support-issues" class="btn btn-secondary">Support &amp; Issues</a>
           <?php if ($isPrimaryAdminProfile): ?>
             <a href="#admin-studio" class="btn btn-secondary">Admin Studio</a>
+            <a href="#admin-activity" class="btn btn-secondary">
+              Activity Log (<?= (int)$mediaActivityResult['counts']['all'] ?>)
+            </a>
             <a href="#admin-issues" class="btn btn-secondary" aria-label="Resolve Issues (<?= (int)$openIssuesCount ?> open)">
               Resolve Issues
               <?php if ($openIssuesCount > 0): ?>
@@ -1278,6 +1355,120 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
                     <button type="submit" class="btn">Save Reply &amp; Status</button>
                   </div>
                 </form>
+              </div>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
+      </section>
+
+      <section class="admin-panel" id="admin-activity">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;">
+          <h2 class="section-title" style="margin:0;">
+            Library Activity Log
+            <span class="section-pill">Primary Admin</span>
+            <span style="font-size:13px;font-weight:500;color:#9CA3AF;font-variant-numeric:tabular-nums;">
+              (<?= (int)$mediaActivityResult['counts']['all'] ?>)
+            </span>
+          </h2>
+          <form method="get" action="/" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0;">
+            <input type="hidden" name="action" value="home" />
+            <input type="hidden" name="activity_action" value="<?= Security::e($activityActionFilter) ?>" />
+            <input type="search" name="activity_q" value="<?= Security::e($activitySearch) ?>" placeholder="Search title, field, account ID..." aria-label="Search activity log" style="min-width:220px;" />
+            <button type="submit" class="btn btn-secondary">Search</button>
+            <?php if ($activityActionFilter !== 'all' || $activitySearch !== ''): ?>
+              <a class="btn btn-secondary" href="/?action=home#admin-activity">Reset</a>
+            <?php endif; ?>
+          </form>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+          <?php
+          $activityTabs = [
+              'all' => 'All',
+              'added' => 'Added',
+              'updated' => 'Updated',
+              'image_changed' => 'Image Changed',
+              'video_uploaded' => 'Video Uploaded',
+              'deleted' => 'Deleted',
+          ];
+          foreach ($activityTabs as $actKey => $actLabel):
+              $href = '/?action=home&activity_action=' . urlencode($actKey)
+                  . ($activitySearch !== '' ? '&activity_q=' . urlencode($activitySearch) : '')
+                  . '#admin-activity';
+          ?>
+            <a class="btn <?= $activityActionFilter === $actKey ? '' : 'btn-secondary' ?>" href="<?= Security::e($href) ?>">
+              <?= Security::e($actLabel) ?>
+              <span style="opacity:0.75;font-variant-numeric:tabular-nums;">(<?= (int)($mediaActivityResult['counts'][$actKey] ?? 0) ?>)</span>
+            </a>
+          <?php endforeach; ?>
+        </div>
+
+        <?php if (empty($mediaActivityResult['entries'])): ?>
+          <p style="font-size:13px;color:#9CA3AF;margin:0;">
+            <?= (int)$mediaActivityResult['counts']['all'] === 0
+                ? 'No library modifications recorded yet. Publish, update, or remove a title to populate this log.'
+                : 'No activity entries match your active filters.' ?>
+          </p>
+        <?php else: ?>
+          <div class="activity-list">
+            <?php foreach ($mediaActivityResult['entries'] as $entry): ?>
+              <?php
+              $actType = (string)($entry['action_type'] ?? 'updated');
+              $actDisplay = $activityTabs[$actType] ?? ucwords(str_replace('_', ' ', $actType));
+              $diffs = is_array($entry['changed_fields'] ?? null) ? $entry['changed_fields'] : [];
+              $prevImg = !empty($entry['previous_image_url']) ? Security::validateCoverBackdropUrl((string)$entry['previous_image_url']) : null;
+              $nextImg = !empty($entry['next_image_url']) ? Security::validateCoverBackdropUrl((string)$entry['next_image_url']) : null;
+              ?>
+              <div class="activity-row">
+                <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                    <span class="activity-badge act-<?= Security::e($actType) ?>"><?= Security::e($actDisplay) ?></span>
+                    <strong style="font-size:14px;color:#fff;"><?= Security::e((string)$entry['media_title']) ?></strong>
+                  </div>
+                  <div style="font-size:12px;color:#9CA3AF;font-variant-numeric:tabular-nums;">
+                    <?= Security::e((string)$entry['created_at']) ?>
+                    &middot; <?= Security::e((string)$entry['admin_profile_name']) ?>
+                    &middot; Account ID: <code style="color:#F5F5F7;font-family:monospace;"><?= Security::e((string)$entry['admin_account_id']) ?></code>
+                  </div>
+                </div>
+                <p style="margin:0;font-size:13px;color:#D1D5DB;line-height:1.45;"><?= Security::e((string)$entry['summary']) ?></p>
+
+                <?php if (!empty($entry['image_changed']) && ($prevImg !== null || $nextImg !== null)): ?>
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;">
+                    <?php if ($prevImg !== null): ?>
+                      <img class="activity-thumb" src="<?= Security::e($prevImg) ?>" alt="Previous cover" referrerpolicy="no-referrer" />
+                    <?php endif; ?>
+                    <?php if ($prevImg !== null && $nextImg !== null): ?>
+                      <span style="color:#6B7280;font-size:14px;" aria-hidden="true">&rarr;</span>
+                    <?php endif; ?>
+                    <?php if ($nextImg !== null): ?>
+                      <img class="activity-thumb" src="<?= Security::e($nextImg) ?>" alt="Updated cover" referrerpolicy="no-referrer" />
+                    <?php endif; ?>
+                  </div>
+                <?php endif; ?>
+
+                <?php if (!empty($diffs)): ?>
+                  <div style="overflow-x:auto;">
+                    <table class="activity-diff-table">
+                      <thead>
+                        <tr>
+                          <th style="width:150px;">Field</th>
+                          <th>Previous</th>
+                          <th>New</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <?php foreach ($diffs as $diff): ?>
+                          <tr>
+                            <td style="color:#E5E7EB;font-weight:600;"><?= Security::e((string)($diff['label'] ?? $diff['field'] ?? 'Field')) ?></td>
+                            <td style="color:#9CA3AF;font-family:monospace;"><?= Security::e((string)($diff['previousValue'] ?? '—')) ?></td>
+                            <td style="color:#FFFFFF;font-family:monospace;"><?= Security::e((string)($diff['nextValue'] ?? '—')) ?></td>
+                          </tr>
+                        <?php endforeach; ?>
+                      </tbody>
+                    </table>
+                  </div>
+                <?php endif; ?>
               </div>
             <?php endforeach; ?>
           </div>

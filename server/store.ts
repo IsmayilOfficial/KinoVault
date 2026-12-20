@@ -91,6 +91,36 @@ export interface SecurityAuditRecord {
   timestamp: number;
 }
 
+export type MediaActivityAction =
+  | 'added'
+  | 'updated'
+  | 'deleted'
+  | 'image_changed'
+  | 'video_uploaded';
+
+export interface MediaActivityFieldDiff {
+  field: string;
+  label: string;
+  previousValue: string;
+  nextValue: string;
+}
+
+export interface MediaActivityRecord {
+  id: string;
+  accountId: string;
+  adminAccountId: string;
+  adminProfileName: string;
+  action: MediaActivityAction;
+  mediaId: string | null;
+  mediaTitle: string;
+  summary: string;
+  changedFields: MediaActivityFieldDiff[];
+  imageChanged: boolean;
+  previousImageUrl: string | null;
+  nextImageUrl: string | null;
+  timestamp: number;
+}
+
 export interface CustomMediaRecord {
   id: string;
   accountId: string;
@@ -155,6 +185,7 @@ export interface StoreSchema {
   progress: ProgressRecord[];
   watchHistory: WatchHistoryRecord[];
   auditLogs: SecurityAuditRecord[];
+  libraryActivity: MediaActivityRecord[];
   customMedia: CustomMediaRecord[];
   userIssues: UserIssueRecord[];
 }
@@ -172,6 +203,7 @@ const EMPTY_STORE: StoreSchema = {
   progress: [],
   watchHistory: [],
   auditLogs: [],
+  libraryActivity: [],
   customMedia: [],
   userIssues: [],
 };
@@ -201,6 +233,7 @@ export function loadStore(): StoreSchema {
       progress: Array.isArray(parsed.progress) ? parsed.progress : [],
       watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      libraryActivity: Array.isArray(parsed.libraryActivity) ? parsed.libraryActivity : [],
       customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],
       userIssues: Array.isArray(parsed.userIssues) ? parsed.userIssues : [],
     };
@@ -234,6 +267,40 @@ export function appendAuditLog(store: StoreSchema, accountId: string, event: str
     }
   }
   store.auditLogs = [...accountLogs, ...otherLogs].sort((a, b) => b.timestamp - a.timestamp);
+}
+
+export function appendMediaActivity(
+  store: StoreSchema,
+  entry: Omit<MediaActivityRecord, 'id' | 'timestamp'> & { timestamp?: number }
+): MediaActivityRecord {
+  const record: MediaActivityRecord = {
+    id: crypto.randomUUID(),
+    accountId: entry.accountId,
+    adminAccountId: entry.adminAccountId,
+    adminProfileName: entry.adminProfileName,
+    action: entry.action,
+    mediaId: entry.mediaId,
+    mediaTitle: entry.mediaTitle,
+    summary: entry.summary,
+    changedFields: entry.changedFields,
+    imageChanged: entry.imageChanged,
+    previousImageUrl: entry.previousImageUrl,
+    nextImageUrl: entry.nextImageUrl,
+    timestamp: entry.timestamp ?? Date.now(),
+  };
+
+  store.libraryActivity.unshift(record);
+  const accountEntries: MediaActivityRecord[] = [];
+  const otherEntries: MediaActivityRecord[] = [];
+  for (const item of store.libraryActivity) {
+    if (item.accountId === entry.accountId) {
+      if (accountEntries.length < 200) accountEntries.push(item);
+    } else {
+      otherEntries.push(item);
+    }
+  }
+  store.libraryActivity = [...accountEntries, ...otherEntries].sort((a, b) => b.timestamp - a.timestamp);
+  return record;
 }
 
 export function ensureDemoHousehold(store: StoreSchema): AccountRecord {

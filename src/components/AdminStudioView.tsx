@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   CheckCircle2,
   Clock,
+  Copy,
   Edit3,
   Eye,
   Film,
+  History,
   ImageOff,
   ImagePlus,
   LifeBuoy,
@@ -15,6 +18,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -29,6 +33,10 @@ import type {
   IssueCategory,
   IssueStatus,
   MaturityRating,
+  MediaActivityAction,
+  MediaActivityCounts,
+  MediaActivityItem,
+  MediaActivityResponse,
   MediaItem,
   MediaType,
   ReleaseStatus,
@@ -52,8 +60,83 @@ interface AdminStudioViewProps {
   onIssueCountsChanged?: (counts: IssueCountsSummary) => void;
 }
 
-type AdminTab = 'library' | 'issues';
+type AdminTab = 'library' | 'issues' | 'activity';
 type IssueFilterStatus = 'all' | IssueStatus;
+type ActivityFilterAction = 'all' | MediaActivityAction;
+
+const ACTIVITY_FILTER_OPTIONS: { id: ActivityFilterAction; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'added', label: 'Added' },
+  { id: 'updated', label: 'Updated' },
+  { id: 'image_changed', label: 'Image Changed' },
+  { id: 'video_uploaded', label: 'Video Uploaded' },
+  { id: 'deleted', label: 'Deleted' },
+];
+
+const EMPTY_ACTIVITY_COUNTS: MediaActivityCounts = {
+  all: 0,
+  added: 0,
+  updated: 0,
+  deleted: 0,
+  image_changed: 0,
+  video_uploaded: 0,
+};
+
+function formatActivityAction(action: MediaActivityAction): string {
+  switch (action) {
+    case 'added':
+      return 'Added';
+    case 'updated':
+      return 'Updated';
+    case 'image_changed':
+      return 'Image Changed';
+    case 'video_uploaded':
+      return 'Video Uploaded';
+    case 'deleted':
+      return 'Deleted';
+  }
+}
+
+function activityActionClasses(action: MediaActivityAction): string {
+  switch (action) {
+    case 'added':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    case 'updated':
+      return 'bg-sky-500/15 text-sky-200 border-sky-400/35';
+    case 'image_changed':
+    case 'video_uploaded':
+      return 'bg-amber-500/15 text-amber-200 border-amber-400/35';
+    case 'deleted':
+      return 'bg-[#E50914]/15 text-[#FCA5A5] border-[#E50914]/40';
+  }
+}
+
+function ActivityCoverThumb({ url, label }: { url: string; label: string }) {
+  const [failed, setFailed] = useState(false);
+  const parsed = parseCoverPreviewUrl(url);
+  if (parsed.status !== 'valid' || !parsed.src || failed) {
+    return (
+      <div className="w-28 aspect-video rounded-md bg-[#0B0D12] border border-white/10 flex flex-col items-center justify-center gap-0.5 text-[10px] text-[#9CA3AF] shrink-0">
+        <ImageOff className="w-3.5 h-3.5 text-[#6B7280]" aria-hidden="true" />
+        <span>{label}</span>
+      </div>
+    );
+  }
+  return (
+    <div className="relative w-28 aspect-video rounded-md overflow-hidden bg-[#0B0D12] border border-white/10 shrink-0">
+      <img
+        src={parsed.src}
+        alt={`${label} cover artwork`}
+        referrerPolicy="no-referrer"
+        onError={() => setFailed(true)}
+        className="w-full h-full object-cover"
+      />
+      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-medium text-[#E5E7EB]">
+        {label}
+      </span>
+    </div>
+  );
+}
 
 const ISSUE_CATEGORY_LABELS: Record<IssueCategory, string> = {
   playback: 'Playback & Video',
@@ -241,6 +324,15 @@ export function AdminStudioView({
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [busyIssueId, setBusyIssueId] = useState<string | null>(null);
 
+  // Activity Log State
+  const [activityEntries, setActivityEntries] = useState<MediaActivityItem[]>([]);
+  const [activityCounts, setActivityCounts] = useState<MediaActivityCounts>(EMPTY_ACTIVITY_COUNTS);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState('');
+  const [activityFilter, setActivityFilter] = useState<ActivityFilterAction>('all');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
+
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [mediaType, setMediaType] = useState<MediaType>('movie');
@@ -313,11 +405,42 @@ export function AdminStudioView({
     [issueFilter, issueSearch, onIssueCountsChanged]
   );
 
+  const loadActivity = useCallback(
+    async (action: ActivityFilterAction = activityFilter, q: string = activitySearch) => {
+      setActivityLoading(true);
+      setActivityError('');
+      try {
+        const params = new URLSearchParams();
+        if (action !== 'all') params.set('action', action);
+        if (q.trim()) params.set('q', q.trim());
+        const query = params.toString();
+        const res = await apiRequest<MediaActivityResponse>(`/api/admin/activity${query ? `?${query}` : ''}`);
+        setActivityEntries(res.entries);
+        setActivityCounts(res.counts);
+      } catch (err) {
+        setActivityError(err instanceof ApiError ? err.message : 'Unable to load library activity log.');
+      } finally {
+        setActivityLoading(false);
+      }
+    },
+    [activityFilter, activitySearch]
+  );
+
   useEffect(() => {
     void loadOverview();
     void loadIssues('all', '');
+    void loadActivity('all', '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadOverview]);
+
+  useEffect(() => {
+    if (activeTab !== 'activity') return;
+    const timer = window.setTimeout(() => {
+      void loadActivity(activityFilter, activitySearch);
+    }, 180);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activityFilter, activitySearch, activeTab]);
 
   useEffect(() => {
     if (openIssuesNonce > 0) {
@@ -461,6 +584,7 @@ export function AdminStudioView({
       setMediaFilename(res.mediaFilename);
       setIsUpcoming(false);
       setSuccess(`Uploaded "${file.name}" (${Math.round(res.sizeBytes / 1024)} KB) cleanly.`);
+      void loadActivity(activityFilter, activitySearch);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Video upload failed.');
     } finally {
@@ -485,6 +609,7 @@ export function AdminStudioView({
       const res = await apiUploadBinary<{ backdropUrl: string }>('/api/admin/media/upload-cover', file);
       setBackdropUrl(res.backdropUrl);
       setSuccess(`Cover artwork "${file.name}" uploaded.`);
+      void loadActivity(activityFilter, activitySearch);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Cover artwork upload failed.');
     } finally {
@@ -546,7 +671,7 @@ export function AdminStudioView({
         setSuccess(`Published "${title}" to KinoVault.`);
       }
       resetForm();
-      await Promise.all([loadOverview(), onCatalogChanged()]);
+      await Promise.all([loadOverview(), onCatalogChanged(), loadActivity(activityFilter, activitySearch)]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save video.');
     } finally {
@@ -563,9 +688,21 @@ export function AdminStudioView({
         resetForm();
       }
       setSuccess(`Removed "${item.title}" from the catalog.`);
-      await Promise.all([loadOverview(), onCatalogChanged()]);
+      await Promise.all([loadOverview(), onCatalogChanged(), loadActivity(activityFilter, activitySearch)]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete title.');
+    }
+  }
+
+  async function handleCopyAccountId(entryId: string, accountId: string) {
+    try {
+      await navigator.clipboard.writeText(accountId);
+      setCopiedAccountKey(entryId);
+      window.setTimeout(() => {
+        setCopiedAccountKey((prev) => (prev === entryId ? null : prev));
+      }, 1800);
+    } catch {
+      // Clipboard may be blocked in restricted contexts
     }
   }
 
@@ -659,15 +796,19 @@ export function AdminStudioView({
             <Film className="w-4 h-4" />
             Admin Studio CMS
           </div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5">
+          <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5 [text-wrap:balance]">
             {activeTab === 'library'
               ? 'Upload Videos, Cover Artwork & Metadata'
-              : 'Resolve Viewer Issues & Feedback'}
+              : activeTab === 'issues'
+                ? 'Resolve Viewer Issues & Feedback'
+                : 'Library Activity Log'}
           </h1>
           <p className="text-sm text-[#9CA3AF]">
             {activeTab === 'library'
               ? 'Publish films or series with video explanations, https:// cover URLs or uploads, audio languages, subtitles, and maturity classifications.'
-              : 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'}
+              : activeTab === 'issues'
+                ? 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'
+                : 'Audit every metadata update, cover image swap, video upload, publication, and deletion with timestamps and administrator account IDs.'}
           </p>
         </div>
 
@@ -675,20 +816,20 @@ export function AdminStudioView({
           <div
             role="tablist"
             aria-label="Admin Studio workspace"
-            className="inline-flex items-center gap-1 p-1 bg-[#12141A] border border-white/10 rounded-xl"
+            className="inline-flex items-center gap-1 p-1 bg-[#12141A] border border-white/10 rounded-xl overflow-x-auto max-w-full"
           >
             <button
               type="button"
               role="tab"
               aria-selected={activeTab === 'library'}
               onClick={() => setActiveTab('library')}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'library'
                   ? 'bg-white text-[#08090B]'
                   : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
               }`}
             >
-              <Film className="w-3.5 h-3.5" />
+              <Film className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Media Library</span>
               <span className="font-mono-code tabular-nums text-[11px] opacity-80">
                 ({customItems.length}/{builtInCount + customItems.length})
@@ -702,13 +843,13 @@ export function AdminStudioView({
                 setActiveTab('issues');
                 void loadIssues(issueFilter, issueSearch);
               }}
-              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === 'issues'
                   ? 'bg-white text-[#08090B]'
                   : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
               }`}
             >
-              <LifeBuoy className="w-3.5 h-3.5" />
+              <LifeBuoy className="w-3.5 h-3.5" aria-hidden="true" />
               <span>User Issues &amp; Feedback</span>
               {issueCounts.open > 0 ? (
                 <span
@@ -737,6 +878,26 @@ export function AdminStudioView({
                   ({issueCounts.total})
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'activity'}
+              onClick={() => {
+                setActiveTab('activity');
+                void loadActivity(activityFilter, activitySearch);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'activity'
+                  ? 'bg-white text-[#08090B]'
+                  : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Activity Log</span>
+              <span className="font-mono-code tabular-nums text-[11px] opacity-80">
+                ({activityCounts.all})
+              </span>
             </button>
           </div>
         </div>
@@ -1762,6 +1923,276 @@ export function AdminStudioView({
                         Delete
                       </button>
                     </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'activity' && (
+        <div className="space-y-6">
+          {/* Action Filter Chips & Real-Time Search Toolbar */}
+          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#12141A] border border-white/10 rounded-xl p-4">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter activity by action">
+              {ACTIVITY_FILTER_OPTIONS.map((opt) => {
+                const isActive = activityFilter === opt.id;
+                const count = activityCounts[opt.id];
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => setActivityFilter(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                      isActive
+                        ? 'bg-white text-[#08090B]'
+                        : 'bg-[#08090B] text-[#D1D5DB] border border-white/10 hover:text-white hover:border-white/25'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="font-mono-code tabular-nums text-[11px] opacity-75">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative flex-1 sm:flex-none sm:w-72">
+                <Search
+                  className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="text"
+                  value={activitySearch}
+                  onChange={(e) => setActivitySearch(e.target.value)}
+                  placeholder="Search title, field, profile, account ID..."
+                  aria-label="Search activity log"
+                  className="w-full bg-[#08090B] border border-white/15 rounded-lg pl-8 pr-8 py-2 text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
+                />
+                {activitySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setActivitySearch('')}
+                    aria-label="Clear activity search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[#9CA3AF] hover:text-white"
+                  >
+                    <X className="w-3 h-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              {(activityFilter !== 'all' || activitySearch.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivityFilter('all');
+                    setActivitySearch('');
+                  }}
+                  className="px-3 py-2 rounded-lg bg-[#08090B] hover:bg-white/10 border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Reset Filters</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={activityLoading}
+                onClick={() => void loadActivity(activityFilter, activitySearch)}
+                className="px-3 py-2 rounded-lg bg-[#08090B] hover:bg-white/10 border border-white/15 disabled:opacity-50 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${activityLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {activityError && (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-3 bg-[#E50914]/15 border border-[#E50914]/45 rounded-xl px-4 py-3 text-sm text-[#FCA5A5]"
+            >
+              <span>{activityError}</span>
+              <button
+                type="button"
+                onClick={() => void loadActivity(activityFilter, activitySearch)}
+                className="px-3 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white whitespace-nowrap"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {/* Match Summary */}
+          {!activityLoading && !activityError && activityCounts.all > 0 && (
+            <div className="flex items-center justify-between text-xs text-[#9CA3AF] px-1">
+              <span className="font-mono-code tabular-nums">
+                Showing {activityEntries.length} of {activityCounts.all} recorded{' '}
+                {activityCounts.all === 1 ? 'change' : 'changes'}
+              </span>
+              <span>Retention: latest 200 entries per account</span>
+            </div>
+          )}
+
+          {/* Timeline Container */}
+          {activityLoading && activityEntries.length === 0 ? (
+            <div
+              aria-label="Loading activity log"
+              className="bg-[#12141A] border border-white/10 rounded-xl divide-y divide-white/10"
+            >
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="p-5 space-y-3 animate-pulse">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="h-4 w-56 rounded bg-white/10" />
+                    <div className="h-3.5 w-36 rounded bg-white/5" />
+                  </div>
+                  <div className="h-3.5 w-3/4 rounded bg-white/5" />
+                  <div className="h-12 w-full rounded bg-white/5" />
+                </div>
+              ))}
+            </div>
+          ) : activityEntries.length === 0 ? (
+            <div className="bg-[#12141A] border border-white/10 rounded-xl px-6 py-16 text-center space-y-3">
+              <History className="w-7 h-7 text-[#6B7280] mx-auto" aria-hidden="true" />
+              <div className="text-sm font-semibold text-white">
+                {activityCounts.all === 0
+                  ? 'No library modifications recorded yet'
+                  : 'No activity entries match your filters'}
+              </div>
+              <p className="text-xs text-[#9CA3AF] max-w-md mx-auto">
+                {activityCounts.all === 0
+                  ? 'Publish a new title, update metadata, upload a video or cover image, or remove a title in Media Library to see changes tracked here.'
+                  : 'Try clearing the search query or switching back to the All action filter.'}
+              </p>
+              <div className="pt-2">
+                {activityCounts.all === 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('library')}
+                    className="px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white transition-colors"
+                  >
+                    Go to Media Library
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivityFilter('all');
+                      setActivitySearch('');
+                    }}
+                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="bg-[#12141A] border border-white/10 rounded-xl divide-y divide-white/10 overflow-hidden">
+              {activityEntries.map((entry) => {
+                const isCopied = copiedAccountKey === entry.id;
+                const hasImageComparison =
+                  entry.imageChanged && (Boolean(entry.previousImageUrl) || Boolean(entry.nextImageUrl));
+                return (
+                  <article key={entry.id} className="p-5 sm:p-6 space-y-4 hover:bg-white/[0.02] transition-colors">
+                    {/* Top Row: Action Label + Title + Timestamp & Admin Metadata */}
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 ${activityActionClasses(
+                            entry.action
+                          )}`}
+                        >
+                          {formatActivityAction(entry.action)}
+                        </span>
+                        <h3 className="text-sm font-semibold text-white truncate max-w-md">
+                          {entry.mediaTitle}
+                        </h3>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#9CA3AF]">
+                        <span className="font-mono-code tabular-nums text-[#D1D5DB]">
+                          {formatDateTime(entry.timestamp)}
+                        </span>
+                        <span aria-hidden="true">&middot;</span>
+                        <span className="text-[#E5E7EB]">{entry.adminProfileName}</span>
+                        <span aria-hidden="true">&middot;</span>
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>Account ID:</span>
+                          <code className="font-mono-code tabular-nums text-[#F5F5F7]">
+                            {entry.adminAccountId}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyAccountId(entry.id, entry.adminAccountId)}
+                            aria-label={`Copy administrator account ID ${entry.adminAccountId}`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-[#9CA3AF] hover:text-white hover:bg-white/10 transition-colors"
+                          >
+                            {isCopied ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                                <span className="text-emerald-300">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" aria-hidden="true" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed">{entry.summary}</p>
+
+                    {/* Side-by-Side Cover Image Diff Preview */}
+                    {hasImageComparison && (
+                      <div className="flex flex-wrap items-center gap-3 pt-1">
+                        {entry.previousImageUrl && (
+                          <ActivityCoverThumb url={entry.previousImageUrl} label="Before" />
+                        )}
+                        {entry.previousImageUrl && entry.nextImageUrl && (
+                          <ArrowRight className="w-4 h-4 text-[#6B7280] shrink-0" aria-hidden="true" />
+                        )}
+                        {entry.nextImageUrl && (
+                          <ActivityCoverThumb url={entry.nextImageUrl} label="After" />
+                        )}
+                      </div>
+                    )}
+
+                    {/* Structured Changed-Fields Diff Table */}
+                    {entry.changedFields.length > 0 && (
+                      <div className="overflow-x-auto border-t border-white/10 pt-3">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="text-[11px] font-medium text-[#9CA3AF] border-b border-white/10">
+                              <th className="py-1.5 pr-4 w-36 whitespace-nowrap">Field</th>
+                              <th className="py-1.5 pr-4">Previous</th>
+                              <th className="py-1.5">New</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {entry.changedFields.map((diff) => (
+                              <tr key={`${entry.id}-${diff.field}`} className="align-top">
+                                <td className="py-2 pr-4 font-medium text-[#E5E7EB] whitespace-nowrap">
+                                  {diff.label}
+                                </td>
+                                <td className="py-2 pr-4 font-mono-code text-[#9CA3AF] break-all max-w-[360px]">
+                                  {diff.previousValue}
+                                </td>
+                                <td className="py-2 font-mono-code text-white break-all max-w-[360px]">
+                                  {diff.nextValue}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </article>
                 );
               })}

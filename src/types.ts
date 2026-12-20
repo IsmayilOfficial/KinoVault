@@ -213,3 +213,48 @@ export interface SecurityOverviewResponse {
     pinBruteForceLockout: string;
   };
 }
+
+export type MediaActivityAction =
+  | 'added'
+  | 'updated'
+  | 'deleted'
+  | 'image_changed'
+  | 'video_uploaded';
+
+export interface MediaActivityFieldDiff {
+  field: string;
+  label: string;
+  previousValue: string;
+  nextValue: string;
+}
+
+export interface MediaActivityItem {
+  id: string;
+  accountId: string;
+  adminAccountId: string;
+  adminProfileName: string;
+  action: MediaActivityAction;
+  mediaId: string | null;
+  mediaTitle: string;
+  summary: string;
+  changedFields: MediaActivityFieldDiff[];
+  imageChanged: boolean;
+  previousImageUrl: string | null;
+  nextImageUrl: string | null;
+  timestamp: number;
+}
+
+export interface MediaActivityCounts {
+  all: number;
+  added: number;
+  updated: number;
+  deleted: number;
+  image_changed: number;
+  video_uploaded: number;
+}
+
+export interface MediaActivityResponse {
+  entries: MediaActivityItem[];
+  counts: MediaActivityCounts;
+}
+
