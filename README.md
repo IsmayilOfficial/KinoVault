@@ -1,9 +1,11 @@
 # KinoVault — Private Home Cinema Streaming Platform
 
+> 🚀 **Live App URL:** [https://kinovault-2667.ai.studio/](https://kinovault-2667.ai.studio/)
+
 **KinoVault** is a Netflix-inspired home cinema streaming web application built with a defense-in-depth security architecture, multi-profile parental controls, signed short-lived media streaming licenses, and fast category/search browsing.
 
 The repository includes two complete, aligned implementations:
-1. **Live Web Application (React + TypeScript + Express + Vite)** — Runs out of the box on port `3000` with generated 720p H.264 cinema streams and atomic JSON persistence.
+1. **Live Web Application (React + TypeScript + Express + Vite)** — Hosted live at [https://kinovault-2667.ai.studio/](https://kinovault-2667.ai.studio/) and runs locally on port `3000` with generated 720p H.264 cinema streams and atomic JSON persistence.
 2. **PHP 8.2+ & MySQL 8 Reference Backend (`/php`)** — Production-structured PHP controllers, PDO prepared statements, MySQL `FULLTEXT` search schema, Argon2id hashing, and HLS AES-128 key delivery.
 
 ---
@@ -156,6 +158,8 @@ A 23-second guided walkthrough covering authentication, multi-profile maturity g
 ---
 
 ## Quick Start (Node.js + React Live App)
+
+> 💡 **Try it Live:** Access the hosted application instantly at [https://kinovault-2667.ai.studio/](https://kinovault-2667.ai.studio/).
 
 **Prerequisites:** Node.js `20+` and `npm`
 
