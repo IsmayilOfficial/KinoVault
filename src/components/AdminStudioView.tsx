@@ -1710,7 +1710,7 @@ export function AdminStudioView({
           </div>
         </div>
       </div>
-      ) : (
+      ) : activeTab === 'issues' ? (
         <div className="space-y-6">
           {/* Issue Status Summary Strip */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -1929,7 +1929,7 @@ export function AdminStudioView({
             </div>
           )}
         </div>
-      )}
+      ) : null}
 
       {activeTab === 'activity' && (
         <div className="space-y-6">

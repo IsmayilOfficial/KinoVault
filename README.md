@@ -10,6 +10,8 @@ The repository includes two complete, aligned implementations:
 
 ## Table of Contents
 
+- [Video Walkthrough](#video-walkthrough)
+- [Screenshots](#screenshots)
 - [Core Features](#core-features)
 - [Repository Structure](#repository-structure)
 - [Security & Basic DRM Architecture](#security--basic-drm-architecture)
@@ -17,6 +19,39 @@ The repository includes two complete, aligned implementations:
 - [Deploying the PHP 8.2+ / MySQL 8 Backend](#deploying-the-php-82--mysql-8-backend)
 - [API Reference](#api-reference)
 - [Pushing This Repository to GitHub](#pushing-this-repository-to-github)
+
+---
+
+## Video Walkthrough
+
+A 23-second guided walkthrough covering authentication, multi-profile maturity gates, the hero showcase, title details, signed-license video playback, multi-facet catalog browsing, Admin Studio cover preview & live search highlighting, user issue triage, and the library activity log with visual diffs.
+
+[![KinoVault App Walkthrough](./docs/media/kinovault-walkthrough.gif)](./docs/media/kinovault-walkthrough.mp4)
+
+> **HD Video:** [Play or download `kinovault-walkthrough.mp4` (1280×720 H.264, ~1.0 MB)](./docs/media/kinovault-walkthrough.mp4)
+
+---
+
+## Screenshots
+
+### Streaming & Viewer Experience
+
+| Sign In & Demo Household | Multi-Profile Selector ("Who's Watching?") |
+| :---: | :---: |
+| ![Sign In & Demo Household](./docs/screenshots/01-auth-gate.png) | ![Who's Watching Profile Gate](./docs/screenshots/02-profile-gate.png) |
+| **Featured Hero & Curated Rows** | **Title Details, Notes & Report Issue** |
+| ![Featured Hero Showcase](./docs/screenshots/03-home-showcase.png) | ![Title Detail Modal](./docs/screenshots/04-title-detail.png) |
+| **Signed-License Video Player & Watermark** | **Multi-Facet Browse Catalog & Shortcuts** |
+| ![Custom Video Player](./docs/screenshots/05-video-player.png) | ![Multi-Facet Browse Catalog](./docs/screenshots/06-browse-catalog.png) |
+
+### Admin Studio CMS, Support & Activity Log
+
+| Live Cover Preview & Search Highlighting | User Issues & Feedback Inbox |
+| :---: | :---: |
+| ![Admin Studio Media Library](./docs/screenshots/07-admin-media-studio.png) | ![Admin Studio User Issues](./docs/screenshots/08-admin-issues.png) |
+
+![Admin Studio Activity Log](./docs/screenshots/09-admin-activity-log.png)
+*Library Activity Log tracking additions, metadata updates, cover image swaps, uploads, and deletions with timestamps, copyable account IDs, before/after cover previews, and changed-field diffs.*
 
 ---
 
@@ -57,6 +92,9 @@ The repository includes two complete, aligned implementations:
 
 ```text
 .
+├── docs/
+│   ├── screenshots/                # README screenshots (1280×720 PNG)
+│   └── media/                      # Compact app walkthrough (GIF preview + H.264 MP4)
 ├── server.ts                       # Express + Vite server, API routes, session/CSRF/stream middleware
 ├── server/
 │   ├── catalog.ts                  # Media catalog, maturity rating enforcement, scored CMS search
