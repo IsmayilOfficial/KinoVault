@@ -237,6 +237,28 @@ export interface CustomEpisodeRecord {
   createdAt: number;
 }
 
+export interface MediaOverrideRecord {
+  accountId: string;
+  mediaId: string;
+  episodeId?: string | null;
+  featured?: boolean;
+  maturityRating?: MaturityRating;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  recapEndSec?: number | null;
+  updatedAt: number;
+}
+
+export interface ChapterOverrideRecord {
+  id: string;
+  accountId: string;
+  mediaId: string;
+  episodeId: string | null;
+  title: string;
+  description?: string;
+  startSec: number;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -253,6 +275,8 @@ export interface StoreSchema {
   libraryActivity: MediaActivityRecord[];
   customMedia: CustomMediaRecord[];
   episodes: CustomEpisodeRecord[];
+  mediaOverrides: MediaOverrideRecord[];
+  chapters: ChapterOverrideRecord[];
   userIssues: UserIssueRecord[];
   comments: MediaCommentRecord[];
   ratings: MediaRatingRecord[];
@@ -277,6 +301,8 @@ const EMPTY_STORE: StoreSchema = {
   libraryActivity: [],
   customMedia: [],
   episodes: [],
+  mediaOverrides: [],
+  chapters: [],
   userIssues: [],
   comments: [],
   ratings: [],
@@ -316,6 +342,8 @@ export function loadStore(): StoreSchema {
       libraryActivity: Array.isArray(parsed.libraryActivity) ? parsed.libraryActivity : [],
       customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],
       episodes: Array.isArray(parsed.episodes) ? parsed.episodes : [],
+      mediaOverrides: Array.isArray(parsed.mediaOverrides) ? parsed.mediaOverrides : [],
+      chapters: Array.isArray(parsed.chapters) ? parsed.chapters : [],
       userIssues: Array.isArray(parsed.userIssues) ? parsed.userIssues : [],
       comments: Array.isArray(parsed.comments) ? parsed.comments : [],
       ratings: Array.isArray(parsed.ratings) ? parsed.ratings : [],

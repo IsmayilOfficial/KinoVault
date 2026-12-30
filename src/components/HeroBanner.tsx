@@ -1,28 +1,75 @@
-import { useState } from 'react';
-import { Check, Film, Info, Play, Plus } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, ChevronLeft, ChevronRight, Film, Info, Play, Plus } from 'lucide-react';
 import type { MediaItem } from '../types';
 
 interface HeroBannerProps {
-  item: MediaItem;
+  items: MediaItem[];
   onPlay: (item: MediaItem) => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
 }
 
-export function HeroBanner({ item, onPlay, onMoreInfo, onToggleWatchlist }: HeroBannerProps) {
-  const [imgFailed, setImgFailed] = useState(false);
+const ROTATE_INTERVAL_MS = 7000;
+
+export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist }: HeroBannerProps) {
+  const [activeIndex, setActiveIndex] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+
+  const count = items.length;
+  const safeIndex = count > 0 ? activeIndex % count : 0;
+  const item = items[safeIndex];
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    setPrefersReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setPrefersReducedMotion(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (count <= 1 || paused || prefersReducedMotion) return;
+    const timer = window.setInterval(() => {
+      setActiveIndex((prev) => (prev + 1) % count);
+    }, ROTATE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [count, paused, prefersReducedMotion]);
+
+  if (!item) return null;
+
+  const imgFailed = Boolean(failedIds[item.id]);
+
+  function goPrev() {
+    setActiveIndex((prev) => (prev - 1 + count) % count);
+  }
+
+  function goNext() {
+    setActiveIndex((prev) => (prev + 1) % count);
+  }
 
   return (
-    <section className="relative w-full min-h-[72vh] lg:min-h-[82vh] flex items-end pb-14 sm:pb-20 pt-24 overflow-hidden">
+    <section
+      className="relative w-full min-h-[72vh] lg:min-h-[82vh] flex items-end pb-14 sm:pb-20 pt-24 overflow-hidden group"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+      onFocus={() => setPaused(true)}
+      onBlur={() => setPaused(false)}
+      aria-roledescription="carousel"
+      aria-label="Featured titles"
+    >
       {/* Full-bleed Cinema Backdrop */}
       <div className="absolute inset-0 z-0">
         {!imgFailed ? (
           <img
+            key={item.id}
             src={item.backdropUrl}
             alt={item.title}
             referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover object-center"
+            onError={() => setFailedIds((prev) => ({ ...prev, [item.id]: true }))}
+            className="w-full h-full object-cover object-center transition-opacity duration-500"
           />
         ) : (
           <div className="w-full h-full bg-gradient-to-br from-[#1C1F2A] via-[#101218] to-[#08090B] flex items-center justify-center">
@@ -34,12 +81,36 @@ export function HeroBanner({ item, onPlay, onMoreInfo, onToggleWatchlist }: Hero
         <div className="absolute inset-0 bg-gradient-to-r from-[#08090B]/95 via-[#08090B]/55 to-transparent" />
       </div>
 
+      {/* Prev / Next Carousel Controls */}
+      {count > 1 && (
+        <>
+          <button
+            type="button"
+            onClick={goPrev}
+            aria-label="Previous featured title"
+            className="hidden sm:flex items-center justify-center w-10 h-10 rounded-full bg-black/45 hover:bg-black/75 border border-white/15 text-white/80 hover:text-white absolute left-5 top-1/2 -translate-y-1/2 z-20 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+          >
+            <ChevronLeft className="w-5 h-5" />
+          </button>
+          <button
+            type="button"
+            onClick={goNext}
+            aria-label="Next featured title"
+            className="hidden sm:flex items-center justify-center w-10 h-10 rounded-full bg-black/45 hover:bg-black/75 border border-white/15 text-white/80 hover:text-white absolute right-5 top-1/2 -translate-y-1/2 z-20 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+          >
+            <ChevronRight className="w-5 h-5" />
+          </button>
+        </>
+      )}
+
       {/* Hero Foreground Content */}
-      <div className="relative z-10 max-w-[1440px] w-full mx-auto px-6 sm:px-10">
+      <div className="relative z-10 max-w-[1440px] w-full mx-auto px-6 sm:px-10 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
         <div className="max-w-2xl">
           {/* Unboxed Kicker Metadata */}
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-[#D1D5DB] mb-3">
-            <span className="text-[#E50914] font-semibold">Featured Premiere</span>
+            <span className="text-[#E50914] font-semibold">
+              {item.featured ? 'Featured Premiere' : 'Top Pick'}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{item.year}</span>
             <span aria-hidden="true">·</span>
@@ -70,7 +141,9 @@ export function HeroBanner({ item, onPlay, onMoreInfo, onToggleWatchlist }: Hero
               className="px-6 py-3 bg-[#E50914] hover:bg-[#C80812] text-white text-sm font-semibold rounded-lg transition-colors inline-flex items-center gap-2.5 whitespace-nowrap shrink-0"
             >
               <Play className="w-4 h-4 fill-current" />
-              {item.progressSeconds > 0 ? 'Resume Film' : 'Watch Now'}
+              {item.progressSeconds > 0
+                ? item.mediaType === 'show' ? 'Resume Series' : 'Resume Film'
+                : 'Watch Now'}
             </button>
 
             <button
@@ -102,6 +175,37 @@ export function HeroBanner({ item, onPlay, onMoreInfo, onToggleWatchlist }: Hero
             </button>
           </div>
         </div>
+
+        {/* Slide Indicator Bars */}
+        {count > 1 && (
+          <div
+            className="flex items-center gap-2 shrink-0 pb-1"
+            role="tablist"
+            aria-label="Choose featured title"
+          >
+            {items.map((slide, idx) => {
+              const active = idx === safeIndex;
+              return (
+                <button
+                  key={slide.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={`Show ${slide.title} (${idx + 1} of ${count})`}
+                  onClick={() => setActiveIndex(idx)}
+                  className={`h-1.5 rounded-full transition-all ${
+                    active
+                      ? 'w-8 bg-[#E50914]'
+                      : 'w-3 bg-white/35 hover:bg-white/60'
+                  }`}
+                />
+              );
+            })}
+            <span className="ml-2 font-mono-code tabular-nums text-[11px] text-[#D1D5DB]">
+              {safeIndex + 1}/{count}
+            </span>
+          </div>
+        )}
       </div>
     </section>
   );

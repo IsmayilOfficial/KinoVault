@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Clock,
   Edit3,
   Eye,
   ImageOff,
@@ -17,6 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { ApiError, apiRequest } from '../../lib/api';
 import type {
   AdminMediaItemSummary,
   AdminMediaOverviewResponse,
@@ -31,6 +33,7 @@ import {
   parseCoverPreviewUrl,
   SUBTITLE_PRESETS,
 } from './adminUtils';
+import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { EpisodeManagerModal } from './EpisodeManagerModal';
 
 export interface AdminLibraryTabProps {
@@ -110,8 +113,15 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
   const [coverPreviewStatus, setCoverPreviewStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [coverDimensions, setCoverDimensions] = useState<{ width: number; height: number } | null>(null);
 
-  // Series Episode Manager modal target
+  // Series Episode Manager & Chapters/Markers modal targets
   const [managingSeries, setManagingSeries] = useState<AdminMediaItemSummary | null>(null);
+  const [managingChapters, setManagingChapters] = useState<AdminMediaItemSummary | null>(null);
+
+  // Bulk edit selection state
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkFeatured, setBulkFeatured] = useState<'' | 'true' | 'false'>('');
+  const [bulkRating, setBulkRating] = useState<'' | MaturityRating>('');
+  const [bulkApplying, setBulkApplying] = useState(false);
 
   const parsedCoverPreview = parseCoverPreviewUrl(backdropUrl);
   const validCoverSrc = parsedCoverPreview.status === 'valid' ? parsedCoverPreview.src : null;
@@ -151,6 +161,43 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
           const searchable = `${item.title} ${item.director} ${item.genres.join(' ')}`.toLowerCase();
           return searchTokens.every((token) => searchable.includes(token));
         });
+
+  const visibleIds = filteredLibraryItems.map((i) => i.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id));
+
+  function toggleRowSelected(id: string) {
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
+  function toggleSelectAllVisible() {
+    if (allVisibleSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !visibleIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+    }
+  }
+
+  async function handleApplyBulk() {
+    if (selectedIds.length === 0 || (bulkFeatured === '' && bulkRating === '')) return;
+    setBulkApplying(true);
+    try {
+      const body: Record<string, unknown> = { mediaIds: selectedIds };
+      if (bulkFeatured !== '') body.featured = bulkFeatured === 'true';
+      if (bulkRating !== '') body.maturityRating = bulkRating;
+      const res = await apiRequest<{ updatedCount: number }>('/api/admin/media/bulk', {
+        method: 'POST',
+        body,
+      });
+      setSelectedIds([]);
+      setBulkFeatured('');
+      setBulkRating('');
+      props.onEpisodeChanged(`Updated ${res.updatedCount} selected title${res.updatedCount === 1 ? '' : 's'}.`);
+    } catch (err) {
+      props.onEpisodeError(err instanceof ApiError ? err.message : 'Unable to apply bulk edits.');
+    } finally {
+      setBulkApplying(false);
+    }
+  }
 
   return (
     <>
@@ -839,10 +886,85 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
                 )}
               </div>
             ) : (
-              <div className="space-y-3 max-h-[820px] overflow-y-auto pr-1">
-                {filteredLibraryItems.map((item) => (
-                  <div key={item.id} className="rounded-xl bg-[#0B0D12] border border-white/10 p-3.5 space-y-2.5">
-                    <div className="flex gap-3">
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  <label className="inline-flex items-center gap-2 text-[11px] text-[#D1D5DB] cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={toggleSelectAllVisible}
+                      className="accent-[#E50914] rounded"
+                    />
+                    Select visible ({filteredLibraryItems.length})
+                  </label>
+                  {selectedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedIds([])}
+                      className="text-[11px] text-[#9CA3AF] hover:text-white underline"
+                    >
+                      Clear selection ({selectedIds.length})
+                    </button>
+                  )}
+                </div>
+
+                {selectedIds.length > 0 && (
+                  <div className="rounded-xl bg-[#0B0D12] border border-[#E50914]/40 p-3 space-y-2.5">
+                    <div className="text-[11px] font-semibold text-white">
+                      Bulk Edit <span className="font-mono-code tabular-nums text-[#E50914]">{selectedIds.length}</span> selected
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={bulkFeatured}
+                        onChange={(e) => setBulkFeatured(e.target.value as '' | 'true' | 'false')}
+                        aria-label="Bulk featured status"
+                        className="bg-[#12141A] border border-white/15 rounded-lg px-2 py-1.5 text-[11px] text-white"
+                      >
+                        <option value="">Hero status (unchanged)</option>
+                        <option value="true">Feature on Home</option>
+                        <option value="false">Remove from Hero</option>
+                      </select>
+                      <select
+                        value={bulkRating}
+                        onChange={(e) => setBulkRating(e.target.value as '' | MaturityRating)}
+                        aria-label="Bulk maturity rating"
+                        className="bg-[#12141A] border border-white/15 rounded-lg px-2 py-1.5 text-[11px] text-white"
+                      >
+                        <option value="">Rating (unchanged)</option>
+                        <option value="G">G / TV-G</option>
+                        <option value="PG">PG / TV-PG</option>
+                        <option value="PG-13">PG-13 / TV-14</option>
+                        <option value="R">R / TV-MA</option>
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={bulkApplying || (bulkFeatured === '' && bulkRating === '')}
+                      onClick={() => void handleApplyBulk()}
+                      className="w-full py-1.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] disabled:opacity-45 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      {bulkApplying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      Apply to {selectedIds.length} Selected
+                    </button>
+                  </div>
+                )}
+
+                <div className="space-y-3 max-h-[820px] overflow-y-auto pr-1">
+                  {filteredLibraryItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`rounded-xl bg-[#0B0D12] border p-3.5 space-y-2.5 transition-colors ${
+                        selectedIds.includes(item.id) ? 'border-[#E50914]/60' : 'border-white/10'
+                      }`}
+                    >
+                      <div className="flex gap-3 items-start">
+                        <input
+                          type="checkbox"
+                          checked={selectedIds.includes(item.id)}
+                          onChange={() => toggleRowSelected(item.id)}
+                          aria-label={`Select ${item.title}`}
+                          className="accent-[#E50914] mt-1 shrink-0"
+                        />
                       <img
                         src={item.backdropUrl}
                         alt={item.title}
@@ -895,6 +1017,16 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
                     </div>
 
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-white/5">
+                      {!item.isUpcoming && (
+                        <button
+                          type="button"
+                          onClick={() => setManagingChapters(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-[#E5E7EB]"
+                        >
+                          <Clock className="w-3 h-3" />
+                          Chapters
+                        </button>
+                      )}
                       {item.mediaType === 'show' && !item.isUpcoming && (
                         <button
                           type="button"
@@ -946,7 +1078,8 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
                     </div>
                   </div>
                 ))}
-              </div>
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -957,6 +1090,15 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
           series={managingSeries}
           studioVideos={overview?.studioVideos ?? []}
           onClose={() => setManagingSeries(null)}
+          onChanged={props.onEpisodeChanged}
+          onError={props.onEpisodeError}
+        />
+      )}
+
+      {managingChapters && (
+        <ChapterMarkersModal
+          media={managingChapters}
+          onClose={() => setManagingChapters(null)}
           onChanged={props.onEpisodeChanged}
           onError={props.onEpisodeError}
         />

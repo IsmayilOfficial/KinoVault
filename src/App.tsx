@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Film, Loader2, RotateCcw, Search } from 'lucide-react';
 import { AdminStudioView } from './components/AdminStudioView';
 import { AuthGate } from './components/AuthGate';
-import { BrowseSavedBar, type SavedBrowseFilter } from './components/BrowseSavedBar';
-import { CinemaCard } from './components/CinemaCard';
+import { type SavedBrowseFilter } from './components/BrowseSavedBar';
+import { BROWSE_PAGE_SIZE, BrowseView } from './components/BrowseView';
 import { CinemaRow } from './components/CinemaRow';
 import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { HeroBanner } from './components/HeroBanner';
@@ -35,8 +34,6 @@ import type {
   UserIssuesResponse,
   UserProfile,
 } from './types';
-
-const BROWSE_PAGE_SIZE = 6;
 
 export default function App() {
   const [booting, setBooting] = useState(true);
@@ -98,6 +95,15 @@ export default function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [myListTab, setMyListTab] = useState<MyListTab>('saved');
   const [myListTabNonce, setMyListTabNonce] = useState(0);
+  const [highlightedCollectionId, setHighlightedCollectionId] = useState<string | null>(null);
+  const [pendingDeepLink, setPendingDeepLink] = useState<{ titleId: string | null; collectionId: string | null }>(() => {
+    if (typeof window === 'undefined') return { titleId: null, collectionId: null };
+    const params = new URLSearchParams(window.location.search);
+    return {
+      titleId: params.get('title'),
+      collectionId: params.get('collection'),
+    };
+  });
   const [selectedBrowseIndex, setSelectedBrowseIndex] = useState<number | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [savedFilters, setSavedFilters] = useState<SavedBrowseFilter[]>([]);
@@ -324,6 +330,43 @@ export default function App() {
     }
   }, [activeProfile, loadCatalog]);
 
+  // Resolve shareable deep links (?title=<id> or ?collection=<id>) once data loads
+  useEffect(() => {
+    if (!activeProfile || catalogLoading) return;
+    if (!pendingDeepLink.titleId && !pendingDeepLink.collectionId) return;
+
+    if (pendingDeepLink.titleId) {
+      const target = [...catalog, ...upcomingItems].find((m) => m.id === pendingDeepLink.titleId);
+      if (target) {
+        setDetailItem(target);
+      }
+      setPendingDeepLink((prev) => ({ ...prev, titleId: null }));
+      const params = new URLSearchParams(window.location.search);
+      params.delete('title');
+      const nextSearch = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`);
+      return;
+    }
+
+    if (pendingDeepLink.collectionId) {
+      const targetCol = collections.find((c) => c.id === pendingDeepLink.collectionId);
+      if (targetCol) {
+        setHighlightedCollectionId(targetCol.id);
+        setMyListTab('collections');
+        setMyListTabNonce((n) => n + 1);
+        setSection('watchlist');
+        window.setTimeout(() => {
+          document.getElementById(`collection-${targetCol.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 120);
+      }
+      setPendingDeepLink((prev) => ({ ...prev, collectionId: null }));
+      const params = new URLSearchParams(window.location.search);
+      params.delete('collection');
+      const nextSearch = params.toString();
+      window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`);
+    }
+  }, [activeProfile, catalog, catalogLoading, collections, pendingDeepLink, upcomingItems]);
+
   // Global Cmd+K / Ctrl+K shortcut for Command Palette
   useEffect(() => {
     if (!activeProfile) return;
@@ -546,7 +589,13 @@ export default function App() {
   const handleUpdateCollection = useCallback(
     async (
       collectionId: string,
-      payload: { title?: string; description?: string; isShared?: boolean; pinToHome?: boolean }
+      payload: {
+        title?: string;
+        description?: string;
+        isShared?: boolean;
+        pinToHome?: boolean;
+        mediaIds?: string[];
+      }
     ) => {
       const res = await apiRequest<{ collection: CollectionItem }>(
         `/api/collections/${encodeURIComponent(collectionId)}`,
@@ -856,9 +905,14 @@ export default function App() {
     );
   }, [catalog, genres]);
 
-  const heroItem = useMemo(() => {
-    if (catalog.length === 0) return null;
-    return catalog.find((item) => item.featured) ?? catalog[0];
+  const heroItems = useMemo(() => {
+    if (catalog.length === 0) return [];
+    const featured = catalog.filter((item) => item.featured && !item.isUpcoming);
+    if (featured.length > 0) return featured.slice(0, 5);
+    return [...catalog]
+      .filter((item) => !item.isUpcoming)
+      .sort((a, b) => (b.popularityScore ?? 0) - (a.popularityScore ?? 0))
+      .slice(0, 5);
   }, [catalog]);
 
   const continueWatching = useMemo(() => {
@@ -885,6 +939,10 @@ export default function App() {
 
   const myListItems = useMemo(() => {
     return [...catalog, ...upcomingItems].filter((item) => item.inWatchlist);
+  }, [catalog, upcomingItems]);
+
+  const favoriteItems = useMemo(() => {
+    return [...catalog, ...upcomingItems].filter((item) => Boolean(item.isFavorite));
   }, [catalog, upcomingItems]);
 
   const pinnedCollections = useMemo(() => {
@@ -1022,421 +1080,104 @@ export default function App() {
             onBrowse={() => setSection('browse')}
           />
         ) : section === 'browse' ? (
-          <section className="max-w-[1440px] mx-auto px-6 sm:px-10 pt-28 pb-20">
-            <div className="flex flex-col gap-5 mb-8">
-              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-white/10 pb-6">
-                <div className="max-w-2xl">
-                  <div className="text-[11px] font-semibold uppercase tracking-widest text-[#E50914] mb-1.5">
-                    {selectedType === 'movie'
-                      ? 'Movies Catalog'
-                      : selectedType === 'show'
-                        ? 'Series Catalog'
-                        : selectedGenre === 'Animation'
-                          ? 'Animation & Family'
-                          : 'Cinema Directory'}
-                  </div>
-                  <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-white mb-2 [text-wrap:balance]">
-                    {browseHeadingLabel
-                      ? browseHeadingLabel
-                      : selectedGenre !== 'All Titles'
-                        ? `${selectedGenre} ${selectedType === 'movie' ? 'Movies' : selectedType === 'show' ? 'Series' : 'Cinema'}`
-                        : selectedType === 'movie'
-                          ? 'Feature Films in Your Vault'
-                          : selectedType === 'show'
-                            ? 'Series & Limited Shows'
-                            : 'Browse Cinema Library'}
-                  </h1>
-                  <p className="text-sm text-[#9CA3AF] leading-relaxed">
-                    Explore titles approved for {activeProfile.name} (rated up to {activeProfile.maxRating}) — sort by popularity or release year and filter across countries, genres, and formats.
-                  </p>
-                </div>
-
-                {/* Inline Browse Search */}
-                <div className="relative w-full md:w-72 shrink-0">
-                  <Search className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    ref={browseSearchInputRef}
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value);
-                      setBrowseAppend(false);
-                      setBrowsePage(1);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && searchQuery.trim().length >= 2) {
-                        recordRecentSearch(searchQuery);
-                      }
-                    }}
-                    onBlur={() => {
-                      if (searchQuery.trim().length >= 2) {
-                        recordRecentSearch(searchQuery);
-                      }
-                    }}
-                    placeholder="Title, director, country..."
-                    aria-label="Search movies and shows"
-                    className="w-full pl-10 pr-4 py-2.5 bg-[#12141A] border border-white/15 rounded-xl text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
-                  />
-                </div>
-              </div>
-
-              {/* Multi-Facet Filter Toolbar: Type + Sort + Country + Genre + Year + Reset */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12141A] border border-white/10 rounded-xl p-3">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {/* Format Segmented Control */}
-                  <div className="inline-flex items-center gap-1 p-1 bg-[#08090B] border border-white/10 rounded-lg">
-                    {(
-                      [
-                        { id: 'all', label: 'All' },
-                        { id: 'movie', label: 'Movies' },
-                        { id: 'show', label: 'Series' },
-                      ] as const
-                    ).map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => {
-                          setSelectedType(t.id);
-                          setBrowseHeadingLabel(null);
-                          setBrowseAppend(false);
-                          setBrowsePage(1);
-                        }}
-                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                          selectedType === t.id
-                            ? 'bg-white text-[#08090B]'
-                            : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Sort Select */}
-                  <label className="relative inline-flex items-center">
-                    <span className="sr-only">Sort titles</span>
-                    <select
-                      aria-label="Sort titles"
-                      value={browseSort}
-                      onChange={(e) => {
-                        setBrowseSort(e.target.value as CatalogSort);
-                        setBrowseAppend(false);
-                        setBrowsePage(1);
-                      }}
-                      className="appearance-none bg-[#08090B] border border-white/15 hover:border-white/30 rounded-lg pl-3 pr-8 py-2 text-xs text-white focus:outline-none focus:border-[#E50914] cursor-pointer"
-                    >
-                      <option value="featured">Sort: Featured</option>
-                      <option value="popular">Sort: Most Popular</option>
-                      <option value="newest">Sort: Newest Year</option>
-                      <option value="title">Sort: Title A–Z</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] pointer-events-none absolute right-2.5" />
-                  </label>
-
-                  {/* Country Select */}
-                  <label className="relative inline-flex items-center">
-                    <span className="sr-only">Filter by country</span>
-                    <select
-                      aria-label="Filter by country"
-                      value={selectedCountry}
-                      onChange={(e) => {
-                        setSelectedCountry(e.target.value);
-                        setBrowseHeadingLabel(null);
-                        setBrowseAppend(false);
-                        setBrowsePage(1);
-                      }}
-                      className="appearance-none bg-[#08090B] border border-white/15 hover:border-white/30 rounded-lg pl-3 pr-8 py-2 text-xs text-white focus:outline-none focus:border-[#E50914] cursor-pointer"
-                    >
-                      <option value="all">Country: All</option>
-                      {countries.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] pointer-events-none absolute right-2.5" />
-                  </label>
-
-                  {/* Genre Select */}
-                  <label className="relative inline-flex items-center">
-                    <span className="sr-only">Filter by genre</span>
-                    <select
-                      aria-label="Filter by genre"
-                      value={selectedGenre}
-                      onChange={(e) => {
-                        setSelectedGenre(e.target.value);
-                        setBrowseHeadingLabel(null);
-                        setBrowseAppend(false);
-                        setBrowsePage(1);
-                      }}
-                      className="appearance-none bg-[#08090B] border border-white/15 hover:border-white/30 rounded-lg pl-3 pr-8 py-2 text-xs text-white focus:outline-none focus:border-[#E50914] cursor-pointer"
-                    >
-                      {genres.map((g) => (
-                        <option key={g} value={g}>
-                          {g === 'All Titles' ? 'Genre: All Titles' : g}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] pointer-events-none absolute right-2.5" />
-                  </label>
-
-                  {/* Release Year Select */}
-                  <label className="relative inline-flex items-center">
-                    <span className="sr-only">Filter by release year</span>
-                    <select
-                      aria-label="Filter by release year"
-                      value={selectedYear}
-                      onChange={(e) => {
-                        setSelectedYear(e.target.value);
-                        setBrowseHeadingLabel(null);
-                        setBrowseAppend(false);
-                        setBrowsePage(1);
-                      }}
-                      className="appearance-none bg-[#08090B] border border-white/15 hover:border-white/30 rounded-lg pl-3 pr-8 py-2 text-xs text-white focus:outline-none focus:border-[#E50914] cursor-pointer"
-                    >
-                      <option value="all">Year: All</option>
-                      {years.map((y) => (
-                        <option key={y} value={String(y)}>
-                          {y}
-                        </option>
-                      ))}
-                      <option value="older">2023 &amp; Older</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] pointer-events-none absolute right-2.5" />
-                  </label>
-
-                  {/* Release Status Select */}
-                  <label className="relative inline-flex items-center">
-                    <span className="sr-only">Filter by release status</span>
-                    <select
-                      aria-label="Filter by release status"
-                      value={selectedStatus}
-                      onChange={(e) => {
-                        setSelectedStatus(e.target.value as 'all' | 'upcoming' | ReleaseStatus);
-                        setBrowseHeadingLabel(null);
-                        setBrowseAppend(false);
-                        setBrowsePage(1);
-                      }}
-                      className="appearance-none bg-[#08090B] border border-white/15 hover:border-white/30 rounded-lg pl-3 pr-8 py-2 text-xs text-white focus:outline-none focus:border-[#E50914] cursor-pointer"
-                    >
-                      <option value="all">Release: Released Only</option>
-                      <option value="new_season">New Season</option>
-                      <option value="new_episode">New Episode</option>
-                      <option value="upcoming">Coming Soon</option>
-                    </select>
-                    <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF] pointer-events-none absolute right-2.5" />
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-3 ml-auto">
-                  <span className="font-mono-code tabular-nums text-xs text-[#9CA3AF] whitespace-nowrap">
-                    {browseItems.length} of {browseTotalCount}
-                  </span>
-                  {(selectedGenre !== 'All Titles' ||
-                    selectedType !== 'all' ||
-                    selectedCountry !== 'all' ||
-                    selectedYear !== 'all' ||
-                    selectedStatus !== 'all' ||
-                    browseSort !== 'featured' ||
-                    searchQuery.trim() !== '') && (
-                    <button
-                      type="button"
-                      onClick={() => resetBrowseFilters(true)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-xs font-medium text-white transition-colors whitespace-nowrap"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Reset Filters
-                    </button>
-                  )}
-                </div>
-              </div>
-              <BrowseSavedBar
-                recentSearches={recentSearches}
-                savedFilters={savedFilters}
-                hasActiveFilters={
-                  selectedGenre !== 'All Titles' ||
-                  selectedType !== 'all' ||
-                  selectedCountry !== 'all' ||
-                  selectedYear !== 'all' ||
-                  selectedStatus !== 'all' ||
-                  browseSort !== 'featured' ||
-                  searchQuery.trim() !== ''
-                }
-                onSelectSearch={(term) => {
-                  setSearchQuery(term);
-                  recordRecentSearch(term);
-                  setBrowseAppend(false);
-                  setBrowsePage(1);
-                }}
-                onRemoveSearch={removeRecentSearch}
-                onClearSearches={clearRecentSearches}
-                onSaveFilter={saveCurrentBrowseFilter}
-                onApplySavedFilter={applySavedFilter}
-                onRemoveSavedFilter={removeSavedFilter}
-              />
-              {/* Compact Keyboard Shortcut Hint Strip */}
-              <div
-                aria-label="Browse keyboard shortcuts"
-                className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-[#12141A]/75 border border-white/10 text-xs text-[#9CA3AF]"
-              >
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      Arrows
-                    </kbd>
-                    <span>Navigate</span>
-                  </span>
-                  <span aria-hidden="true" className="text-white/25">·</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      Enter
-                    </kbd>
-                    <span>Play</span>
-                  </span>
-                  <span aria-hidden="true" className="text-white/25">·</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      I
-                    </kbd>
-                    <span>Details</span>
-                  </span>
-                  <span aria-hidden="true" className="text-white/25">·</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      L
-                    </kbd>
-                    <span>My List</span>
-                  </span>
-                  <span aria-hidden="true" className="text-white/25">·</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      F
-                    </kbd>
-                    <span>Favorite</span>
-                  </span>
-                  <span aria-hidden="true" className="text-white/25">·</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      /
-                    </kbd>
-                    <span>Search</span>
-                  </span>
-                  <span aria-hidden="true" className="text-white/25">·</span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <kbd className="font-mono-code text-[11px] text-white bg-[#08090B] border border-white/15 rounded px-1.5 py-0.5">
-                      Esc
-                    </kbd>
-                    <span>Clear</span>
-                  </span>
-                </div>
-                {selectedBrowseIndex !== null && browseItems[selectedBrowseIndex] && (
-                  <span className="font-mono-code tabular-nums text-[11px] text-[#F5F5F7]">
-                    Selected {selectedBrowseIndex + 1} of {browseItems.length}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {catalogLoading || (browseLoading && browseItems.length === 0) ? (
-              <div className="py-20 text-center text-sm text-[#9CA3AF]">Loading catalog...</div>
-            ) : browseItems.length === 0 ? (
-              <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl">
-                <Film className="w-8 h-8 text-[#6B7280] mx-auto mb-3" />
-                <p className="text-sm text-white font-medium mb-1">No matching titles found</p>
-                <p className="text-xs text-[#9CA3AF] mb-4">
-                  Try clearing your search filter or resetting one of the active facets.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => resetBrowseFilters(true)}
-                  className="px-4 py-2 bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white rounded-lg"
-                >
-                  Reset Filters
-                </button>
-              </div>
-            ) : (
-              <>
-                <div ref={browseGridRef} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-7">
-                  {browseItems.map((item, idx) => (
-                    <CinemaCard
-                      key={item.id}
-                      item={item}
-                      variant="browse"
-                      isKeyboardSelected={selectedBrowseIndex === idx}
-                      onPlay={setPlayingItem}
-                      onMoreInfo={setDetailItem}
-                      onToggleWatchlist={handleToggleWatchlist}
-                      onToggleFavorite={handleToggleFavorite}
-                      maxRating={activeProfile.maxRating}
-                    />
-                  ))}
-                </div>
-
-                {/* Pagination Footer: Load More + Numbered Page Buttons */}
-                {browseTotalCount > BROWSE_PAGE_SIZE && (
-                  <div className="mt-10 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
-                    <div className="font-mono-code tabular-nums text-xs text-[#9CA3AF]">
-                      Showing {browseItems.length} of {browseTotalCount} matching titles
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-3">
-                      {browseHasMore && (
-                        <button
-                          type="button"
-                          disabled={browseLoading}
-                          onClick={() => {
-                            setBrowseAppend(true);
-                            setBrowsePage((p) => p + 1);
-                          }}
-                          className="px-5 py-2.5 rounded-xl bg-[#E50914] hover:bg-[#C80812] disabled:opacity-60 text-xs font-semibold text-white inline-flex items-center gap-2 transition-colors whitespace-nowrap"
-                        >
-                          {browseLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                          Load More Titles
-                        </button>
-                      )}
-
-                      <nav aria-label="Catalog pages" className="inline-flex items-center gap-1.5">
-                        {Array.from(
-                          { length: Math.max(1, Math.ceil(browseTotalCount / BROWSE_PAGE_SIZE)) },
-                          (_, idx) => idx + 1
-                        ).map((pageNum) => {
-                          const isCurrent = !browseAppend && browsePage === pageNum;
-                          return (
-                            <button
-                              key={pageNum}
-                              type="button"
-                              onClick={() => {
-                                setBrowseAppend(false);
-                                setBrowsePage(pageNum);
-                                window.scrollTo({ top: 0, behavior: 'smooth' });
-                              }}
-                              aria-current={isCurrent ? 'page' : undefined}
-                              className={`w-8 h-8 rounded-lg font-mono-code tabular-nums text-xs font-semibold border transition-colors ${
-                                isCurrent
-                                  ? 'bg-white text-[#08090B] border-white'
-                                  : 'bg-[#12141A] text-[#D1D5DB] border-white/15 hover:text-white hover:border-white/35'
-                              }`}
-                            >
-                              {pageNum}
-                            </button>
-                          );
-                        })}
-                      </nav>
-                    </div>
-                  </div>
-                )}
-              </>
-            )}
-          </section>
+          <BrowseView
+            profileName={activeProfile.name}
+            maxRating={activeProfile.maxRating}
+            browseItems={browseItems}
+            browseTotalCount={browseTotalCount}
+            browseHasMore={browseHasMore}
+            browsePage={browsePage}
+            browseAppend={browseAppend}
+            browseLoading={browseLoading}
+            catalogLoading={catalogLoading}
+            browseHeadingLabel={browseHeadingLabel}
+            selectedGenre={selectedGenre}
+            selectedType={selectedType}
+            selectedCountry={selectedCountry}
+            selectedYear={selectedYear}
+            selectedStatus={selectedStatus}
+            browseSort={browseSort}
+            searchQuery={searchQuery}
+            genres={genres}
+            countries={countries}
+            years={years}
+            recentSearches={recentSearches}
+            savedFilters={savedFilters}
+            selectedBrowseIndex={selectedBrowseIndex}
+            browseGridRef={browseGridRef}
+            browseSearchInputRef={browseSearchInputRef}
+            onSearchChange={(q) => {
+              setSearchQuery(q);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onRecordRecentSearch={recordRecentSearch}
+            onRemoveRecentSearch={removeRecentSearch}
+            onClearRecentSearches={clearRecentSearches}
+            onSaveFilter={saveCurrentBrowseFilter}
+            onApplySavedFilter={applySavedFilter}
+            onRemoveSavedFilter={removeSavedFilter}
+            onTypeChange={(next) => {
+              setSelectedType(next);
+              setBrowseHeadingLabel(null);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onSortChange={(next) => {
+              setBrowseSort(next);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onCountryChange={(next) => {
+              setSelectedCountry(next);
+              setBrowseHeadingLabel(null);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onGenreChange={(next) => {
+              setSelectedGenre(next);
+              setBrowseHeadingLabel(null);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onYearChange={(next) => {
+              setSelectedYear(next);
+              setBrowseHeadingLabel(null);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onStatusChange={(next) => {
+              setSelectedStatus(next);
+              setBrowseHeadingLabel(null);
+              setBrowseAppend(false);
+              setBrowsePage(1);
+            }}
+            onResetFilters={() => resetBrowseFilters(true)}
+            onLoadMore={() => {
+              setBrowseAppend(true);
+              setBrowsePage((p) => p + 1);
+            }}
+            onSelectPage={(pageNum) => {
+              setBrowseAppend(false);
+              setBrowsePage(pageNum);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onPlay={(item) => handlePlayMedia(item)}
+            onMoreInfo={setDetailItem}
+            onToggleWatchlist={handleToggleWatchlist}
+            onToggleFavorite={handleToggleFavorite}
+          />
         ) : section === 'watchlist' ? (
           <MyListView
             profileName={activeProfile.name}
             maxRating={activeProfile.maxRating}
             items={myListItems}
+            favoriteItems={favoriteItems}
             upcomingItems={upcomingItems}
             collections={collections}
             initialTab={myListTab}
             tabNonce={myListTabNonce}
+            highlightedCollectionId={highlightedCollectionId}
             onPlay={(item) => handlePlayMedia(item)}
             onMoreInfo={setDetailItem}
             onToggleWatchlist={handleToggleWatchlist}
@@ -1450,9 +1191,9 @@ export default function App() {
           />
         ) : (
           <div className="pb-20">
-            {heroItem && (
+            {heroItems.length > 0 && (
               <HeroBanner
-                item={heroItem}
+                items={heroItems}
                 onPlay={setPlayingItem}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}

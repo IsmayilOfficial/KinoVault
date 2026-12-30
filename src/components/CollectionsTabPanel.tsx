@@ -1,8 +1,12 @@
 import { useState, type FormEvent } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  Check,
   Edit3,
   FolderHeart,
   Globe,
+  Link2,
   Loader2,
   Lock,
   Pin,
@@ -16,6 +20,7 @@ import { ConfirmDialog } from './admin/adminUtils';
 
 interface CollectionsTabPanelProps {
   collections: CollectionItem[];
+  highlightedCollectionId?: string | null;
   onCreateCollection: (payload: {
     title: string;
     description: string;
@@ -29,6 +34,7 @@ interface CollectionsTabPanelProps {
       description?: string;
       isShared?: boolean;
       pinToHome?: boolean;
+      mediaIds?: string[];
     }
   ) => Promise<void>;
   onDeleteCollection: (collectionId: string) => Promise<void>;
@@ -39,6 +45,7 @@ interface CollectionsTabPanelProps {
 
 export function CollectionsTabPanel({
   collections,
+  highlightedCollectionId = null,
   onCreateCollection,
   onUpdateCollection,
   onDeleteCollection,
@@ -56,6 +63,36 @@ export function CollectionsTabPanel({
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<CollectionItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [reorderingId, setReorderingId] = useState<string | null>(null);
+
+  async function handleCopyLink(collectionId: string) {
+    const url = `${window.location.origin}/?collection=${encodeURIComponent(collectionId)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(collectionId);
+      window.setTimeout(() => {
+        setCopiedId((curr) => (curr === collectionId ? null : curr));
+      }, 2200);
+    } catch {
+      // Clipboard API unavailable in restricted context
+    }
+  }
+
+  async function handleMoveItem(col: CollectionItem, index: number, delta: -1 | 1) {
+    const target = index + delta;
+    if (target < 0 || target >= col.items.length || reorderingId === col.id) return;
+    const nextIds = col.items.map((it) => it.id);
+    const temp = nextIds[index];
+    nextIds[index] = nextIds[target];
+    nextIds[target] = temp;
+    setReorderingId(col.id);
+    try {
+      await onUpdateCollection(col.id, { mediaIds: nextIds });
+    } finally {
+      setReorderingId(null);
+    }
+  }
 
   function resetForm() {
     setFormOpen(false);
@@ -245,10 +282,15 @@ export function CollectionsTabPanel({
         </div>
       ) : (
         <div className="space-y-4">
-          {collections.map((col) => (
+          {collections.map((col) => {
+            const isHighlighted = highlightedCollectionId === col.id;
+            return (
             <div
               key={col.id}
-              className="bg-[#12141A] border border-white/10 rounded-2xl p-5 space-y-4"
+              id={`collection-${col.id}`}
+              className={`bg-[#12141A] border rounded-2xl p-5 space-y-4 transition-colors ${
+                isHighlighted ? 'border-[#E50914] ring-1 ring-[#E50914]/40' : 'border-white/10'
+              }`}
             >
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                 <div className="space-y-1 min-w-0">
@@ -276,38 +318,58 @@ export function CollectionsTabPanel({
                   </p>
                 </div>
 
-                {col.canEdit && (
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => void onUpdateCollection(col.id, { pinToHome: !col.pinToHome })}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                        col.pinToHome
-                          ? 'bg-[#E50914]/15 border-[#E50914]/40 text-[#FCA5A5] hover:bg-[#E50914]/25'
-                          : 'bg-[#08090B] border-white/10 text-[#D1D5DB] hover:text-white'
-                      }`}
-                    >
-                      <Pin className="w-3 h-3" />
-                      {col.pinToHome ? 'Unpin' : 'Pin Home'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => startEdit(col)}
-                      aria-label={`Edit ${col.title}`}
-                      className="p-1.5 rounded-lg bg-[#08090B] border border-white/10 text-[#D1D5DB] hover:text-white"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDelete(col)}
-                      aria-label={`Delete ${col.title}`}
-                      className="p-1.5 rounded-lg bg-[#08090B] border border-white/10 text-[#9CA3AF] hover:text-[#FCA5A5] hover:border-[#E50914]/40"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyLink(col.id)}
+                    aria-label={`Copy shareable link for ${col.title}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#08090B] border border-white/10 text-[#D1D5DB] hover:text-white transition-colors"
+                  >
+                    {copiedId === col.id ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Link2 className="w-3 h-3" />
+                        Copy Link
+                      </>
+                    )}
+                  </button>
+                  {col.canEdit && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void onUpdateCollection(col.id, { pinToHome: !col.pinToHome })}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                          col.pinToHome
+                            ? 'bg-[#E50914]/15 border-[#E50914]/40 text-[#FCA5A5] hover:bg-[#E50914]/25'
+                            : 'bg-[#08090B] border-white/10 text-[#D1D5DB] hover:text-white'
+                        }`}
+                      >
+                        <Pin className="w-3 h-3" />
+                        {col.pinToHome ? 'Unpin' : 'Pin Home'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEdit(col)}
+                        aria-label={`Edit ${col.title}`}
+                        className="p-1.5 rounded-lg bg-[#08090B] border border-white/10 text-[#D1D5DB] hover:text-white"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelete(col)}
+                        aria-label={`Delete ${col.title}`}
+                        className="p-1.5 rounded-lg bg-[#08090B] border border-white/10 text-[#9CA3AF] hover:text-[#FCA5A5] hover:border-[#E50914]/40"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
 
               {col.items.length === 0 ? (
@@ -316,7 +378,7 @@ export function CollectionsTabPanel({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {col.items.map((item) => (
+                  {col.items.map((item, idx) => (
                     <div
                       key={item.id}
                       className="group rounded-xl bg-[#0B0D12] border border-white/10 hover:border-white/25 overflow-hidden flex flex-col"
@@ -333,6 +395,9 @@ export function CollectionsTabPanel({
                           loading="lazy"
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                         />
+                        <span className="absolute top-2 left-2 font-mono-code tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded bg-black/75 border border-white/15 text-white">
+                          #{idx + 1}
+                        </span>
                       </button>
                       <div className="p-3 flex items-center justify-between gap-2">
                         <div className="min-w-0">
@@ -348,6 +413,30 @@ export function CollectionsTabPanel({
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          {col.canEdit && col.items.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0 || reorderingId === col.id}
+                                onClick={() => void handleMoveItem(col, idx, -1)}
+                                title="Move earlier"
+                                aria-label={`Move ${item.title} earlier in ${col.title}`}
+                                className="p-1 rounded-md bg-white/5 hover:bg-white/15 text-[#D1D5DB] disabled:opacity-30"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === col.items.length - 1 || reorderingId === col.id}
+                                onClick={() => void handleMoveItem(col, idx, 1)}
+                                title="Move later"
+                                aria-label={`Move ${item.title} later in ${col.title}`}
+                                className="p-1 rounded-md bg-white/5 hover:bg-white/15 text-[#D1D5DB] disabled:opacity-30"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
                           {!item.isUpcoming && (
                             <button
                               type="button"
@@ -376,7 +465,8 @@ export function CollectionsTabPanel({
                 </div>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

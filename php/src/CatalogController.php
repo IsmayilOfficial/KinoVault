@@ -1985,20 +1985,60 @@ final class CatalogController
         $nextShared = array_key_exists('is_shared', $input) ? (!empty($input['is_shared']) ? 1 : 0) : (int)$existing['is_shared'];
         $nextPin = array_key_exists('pin_to_home', $input) ? (!empty($input['pin_to_home']) ? 1 : 0) : (int)$existing['pin_to_home'];
 
-        $pdo->prepare(
-            'UPDATE collections
-             SET title = :title, description = :desc, is_shared = :shared, pin_to_home = :pin
-             WHERE id = :id AND user_id = :uid'
-        )->execute([
-            ':title' => $nextTitle,
-            ':desc' => $nextDesc,
-            ':shared' => $nextShared,
-            ':pin' => $nextPin,
-            ':id' => $collectionId,
-            ':uid' => $userId,
-        ]);
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'UPDATE collections
+                 SET title = :title, description = :desc, is_shared = :shared, pin_to_home = :pin, updated_at = CURRENT_TIMESTAMP
+                 WHERE id = :id AND user_id = :uid'
+            )->execute([
+                ':title' => $nextTitle,
+                ':desc' => $nextDesc,
+                ':shared' => $nextShared,
+                ':pin' => $nextPin,
+                ':id' => $collectionId,
+                ':uid' => $userId,
+            ]);
 
-        return ['ok' => true, 'status' => 200, 'collection_id' => $collectionId];
+            if (array_key_exists('media_ids', $input) || array_key_exists('media_ids_json', $input)) {
+                $rawIds = $input['media_ids'] ?? null;
+                if (!is_array($rawIds) && isset($input['media_ids_json']) && is_string($input['media_ids_json'])) {
+                    $decoded = json_decode($input['media_ids_json'], true);
+                    $rawIds = is_array($decoded) ? $decoded : null;
+                }
+                if (is_array($rawIds)) {
+                    $seen = [];
+                    $validIds = [];
+                    foreach ($rawIds as $rawId) {
+                        if (!is_string($rawId) || count($validIds) >= 50) {
+                            continue;
+                        }
+                        $mid = trim($rawId);
+                        if ($mid === '' || isset($seen[$mid])) {
+                            continue;
+                        }
+                        $media = self::findById($mid);
+                        if ($media && Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+                            $seen[$mid] = true;
+                            $validIds[] = (string)$media['id'];
+                        }
+                    }
+                    $pdo->prepare('DELETE FROM collection_items WHERE collection_id = ?')->execute([$collectionId]);
+                    $ins = $pdo->prepare('INSERT INTO collection_items (collection_id, media_id, sort_order) VALUES (?, ?, ?)');
+                    foreach ($validIds as $ord => $mid) {
+                        $ins->execute([$collectionId, $mid, $ord]);
+                    }
+                }
+            }
+
+            $pdo->commit();
+            return ['ok' => true, 'status' => 200, 'collection_id' => $collectionId];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to update collection.'];
+        }
     }
 
     public static function toggleCollectionItem(string $userId, array $profile, string $collectionId, string $mediaId): array
@@ -2150,5 +2190,293 @@ final class CatalogController
         $pdo->prepare('UPDATE user_profiles SET notifications_read_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?')
             ->execute([(string)$profile['id'], $userId]);
         return ['ok' => true, 'status' => 200];
+    }
+
+    public static function getAdminChapters(array $profile, string $mediaId, ?string $episodeId = null): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+
+        $pdo = Database::connection();
+        $cleanEp = ($episodeId !== null && trim($episodeId) !== '') ? trim($episodeId) : null;
+        $markers = [
+            'intro_start_sec' => $media['intro_start_sec'] !== null ? (int)$media['intro_start_sec'] : null,
+            'intro_end_sec' => $media['intro_end_sec'] !== null ? (int)$media['intro_end_sec'] : null,
+            'recap_end_sec' => $media['recap_end_sec'] !== null ? (int)$media['recap_end_sec'] : null,
+        ];
+        if ($cleanEp !== null) {
+            $epStmt = $pdo->prepare('SELECT id, intro_start_sec, intro_end_sec, recap_end_sec FROM media_episodes WHERE id = ? AND media_id = ? LIMIT 1');
+            $epStmt->execute([$cleanEp, $mediaId]);
+            $ep = $epStmt->fetch();
+            if (!$ep) {
+                return ['ok' => false, 'status' => 404, 'error' => 'Episode not found.'];
+            }
+            $markers = [
+                'intro_start_sec' => $ep['intro_start_sec'] !== null ? (int)$ep['intro_start_sec'] : null,
+                'intro_end_sec' => $ep['intro_end_sec'] !== null ? (int)$ep['intro_end_sec'] : null,
+                'recap_end_sec' => $ep['recap_end_sec'] !== null ? (int)$ep['recap_end_sec'] : null,
+            ];
+            $chStmt = $pdo->prepare('SELECT id, title, description, start_sec FROM media_chapters WHERE media_id = ? AND episode_id = ? ORDER BY start_sec ASC');
+            $chStmt->execute([$mediaId, $cleanEp]);
+        } else {
+            $chStmt = $pdo->prepare('SELECT id, title, description, start_sec FROM media_chapters WHERE media_id = ? AND episode_id IS NULL ORDER BY start_sec ASC');
+            $chStmt->execute([$mediaId]);
+        }
+        $rows = $chStmt->fetchAll() ?: [];
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'media_id' => $mediaId,
+            'episode_id' => $cleanEp,
+            'is_custom' => !empty($rows),
+            'chapters' => $rows,
+            'markers' => $markers,
+        ];
+    }
+
+    public static function saveChapters(string $userId, array $profile, string $mediaId, ?string $episodeId, array $chapters): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (count($chapters) > 40) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Maximum 40 chapters allowed per title or episode.'];
+        }
+
+        $pdo = Database::connection();
+        $cleanEp = ($episodeId !== null && trim($episodeId) !== '') ? trim($episodeId) : null;
+        if ($cleanEp !== null) {
+            $epStmt = $pdo->prepare('SELECT id FROM media_episodes WHERE id = ? AND media_id = ? LIMIT 1');
+            $epStmt->execute([$cleanEp, $mediaId]);
+            if (!$epStmt->fetchColumn()) {
+                return ['ok' => false, 'status' => 404, 'error' => 'Episode not found.'];
+            }
+        }
+
+        $normalized = [];
+        foreach ($chapters as $ch) {
+            if (!is_array($ch)) {
+                continue;
+            }
+            $title = mb_substr(trim(strip_tags((string)($ch['title'] ?? ''))), 0, 120);
+            if ($title === '') {
+                return ['ok' => false, 'status' => 400, 'error' => 'Every chapter requires a non-empty title.'];
+            }
+            $desc = mb_substr(trim(strip_tags((string)($ch['description'] ?? ''))), 0, 255);
+            $startSec = max(0, min(86400, (int)($ch['start_sec'] ?? $ch['startSec'] ?? 0)));
+            $normalized[] = [
+                'id' => 'ch-' . bin2hex(random_bytes(8)),
+                'title' => $title,
+                'description' => $desc !== '' ? $desc : null,
+                'start_sec' => $startSec,
+            ];
+        }
+        usort($normalized, static fn(array $a, array $b): int => $a['start_sec'] <=> $b['start_sec']);
+
+        $pdo->beginTransaction();
+        try {
+            if ($cleanEp !== null) {
+                $pdo->prepare('DELETE FROM media_chapters WHERE media_id = ? AND episode_id = ?')->execute([$mediaId, $cleanEp]);
+            } else {
+                $pdo->prepare('DELETE FROM media_chapters WHERE media_id = ? AND episode_id IS NULL')->execute([$mediaId]);
+            }
+
+            $ins = $pdo->prepare(
+                'INSERT INTO media_chapters (id, media_id, episode_id, title, description, start_sec)
+                 VALUES (:id, :mid, :eid, :title, :desc, :sec)'
+            );
+            foreach ($normalized as $ch) {
+                $ins->execute([
+                    ':id' => $ch['id'],
+                    ':mid' => $mediaId,
+                    ':eid' => $cleanEp,
+                    ':title' => $ch['title'],
+                    ':desc' => $ch['description'],
+                    ':sec' => $ch['start_sec'],
+                ]);
+            }
+
+            $summary = empty($normalized)
+                ? "Reset chapters for \"{$media['title']}\" to studio defaults."
+                : 'Saved ' . count($normalized) . " chapter(s) for \"{$media['title']}\".";
+            self::recordMediaActivity(
+                $pdo,
+                $userId,
+                (string)($profile['name'] ?? 'Admin'),
+                'updated',
+                $mediaId,
+                (string)$media['title'],
+                $summary,
+                [['field' => 'chapters', 'label' => 'Chapters', 'previousValue' => 'Previous list', 'nextValue' => empty($normalized) ? 'Studio Defaults' : count($normalized) . ' chapters']],
+                false,
+                null,
+                null
+            );
+
+            $pdo->commit();
+            return ['ok' => true, 'status' => 200, 'chapters' => $normalized];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to save chapters.'];
+        }
+    }
+
+    public static function saveMarkers(string $userId, array $profile, string $mediaId, ?string $episodeId, array $input): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+
+        $parseSec = static function ($val): ?int {
+            if ($val === null || $val === '') {
+                return null;
+            }
+            $n = (int)$val;
+            return max(0, min(86400, $n));
+        };
+        $introStart = $parseSec($input['intro_start_sec'] ?? $input['introStartSec'] ?? null);
+        $introEnd = $parseSec($input['intro_end_sec'] ?? $input['introEndSec'] ?? null);
+        $recapEnd = $parseSec($input['recap_end_sec'] ?? $input['recapEndSec'] ?? null);
+
+        if ($introStart !== null && $introEnd !== null && $introEnd < $introStart) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Intro end timestamp must be greater than or equal to start timestamp.'];
+        }
+
+        $pdo = Database::connection();
+        $cleanEp = ($episodeId !== null && trim($episodeId) !== '') ? trim($episodeId) : null;
+        if ($cleanEp !== null) {
+            $epStmt = $pdo->prepare('SELECT id FROM media_episodes WHERE id = ? AND media_id = ? LIMIT 1');
+            $epStmt->execute([$cleanEp, $mediaId]);
+            if (!$epStmt->fetchColumn()) {
+                return ['ok' => false, 'status' => 404, 'error' => 'Episode not found.'];
+            }
+            $pdo->prepare(
+                'UPDATE media_episodes SET intro_start_sec = ?, intro_end_sec = ?, recap_end_sec = ? WHERE id = ? AND media_id = ?'
+            )->execute([$introStart, $introEnd, $recapEnd, $cleanEp, $mediaId]);
+        } else {
+            $pdo->prepare(
+                'UPDATE media_items SET intro_start_sec = ?, intro_end_sec = ?, recap_end_sec = ? WHERE id = ?'
+            )->execute([$introStart, $introEnd, $recapEnd, $mediaId]);
+        }
+
+        self::recordMediaActivity(
+            $pdo,
+            $userId,
+            (string)($profile['name'] ?? 'Admin'),
+            'updated',
+            $mediaId,
+            (string)$media['title'],
+            "Updated skip intro/recap timestamps for \"{$media['title']}\".",
+            [[
+                'field' => 'markers',
+                'label' => 'Skip Timestamps',
+                'previousValue' => 'Previous markers',
+                'nextValue' => 'Intro ' . ($introStart ?? '—') . 's–' . ($introEnd ?? '—') . 's, Recap ' . ($recapEnd ?? '—') . 's',
+            ]],
+            false,
+            null,
+            null
+        );
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'markers' => [
+                'intro_start_sec' => $introStart,
+                'intro_end_sec' => $introEnd,
+                'recap_end_sec' => $recapEnd,
+            ],
+        ];
+    }
+
+    public static function bulkUpdateMedia(string $userId, array $profile, array $mediaIds, array $input): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $cleanIds = [];
+        foreach (array_slice($mediaIds, 0, 100) as $id) {
+            if (is_string($id) && trim($id) !== '') {
+                $cleanIds[trim($id)] = trim($id);
+            }
+        }
+        $cleanIds = array_values($cleanIds);
+        if (empty($cleanIds)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Select at least one title to update.'];
+        }
+
+        $sets = [];
+        $params = [];
+        $changeLabels = [];
+
+        if (array_key_exists('featured', $input) && $input['featured'] !== '' && $input['featured'] !== null) {
+            $featuredVal = !empty($input['featured']) ? 1 : 0;
+            $sets[] = 'is_featured = ?';
+            $params[] = $featuredVal;
+            $changeLabels[] = $featuredVal === 1 ? 'Featured' : 'Unfeatured';
+        }
+        if (array_key_exists('maturity_rating', $input) && $input['maturity_rating'] !== '' && $input['maturity_rating'] !== null) {
+            $rating = (string)$input['maturity_rating'];
+            if (!array_key_exists($rating, Security::MATURITY_ORDER)) {
+                return ['ok' => false, 'status' => 400, 'error' => 'Invalid maturity rating.'];
+            }
+            $sets[] = 'maturity_rating = ?';
+            $params[] = $rating;
+            $changeLabels[] = "Rating {$rating}";
+        }
+        if (empty($sets)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Choose Featured status or Maturity Rating to apply.'];
+        }
+
+        $pdo = Database::connection();
+        $ph = implode(',', array_fill(0, count($cleanIds), '?'));
+        $sql = 'UPDATE media_items SET ' . implode(', ', $sets) . " WHERE id IN ({$ph})";
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute(array_merge($params, $cleanIds));
+        $updatedCount = $stmt->rowCount();
+
+        $summary = 'Bulk updated ' . $updatedCount . ' title(s): ' . implode(', ', $changeLabels) . '.';
+        $pdo->prepare(
+            'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+             VALUES (:id, :uid, :ev, :detail, :ip)'
+        )->execute([
+            ':id' => bin2hex(random_bytes(16)),
+            ':uid' => $userId,
+            ':ev' => 'MEDIA_BULK_UPDATED',
+            ':detail' => mb_substr($summary, 0, 255),
+            ':ip' => Security::clientIpHash(),
+        ]);
+
+        self::recordMediaActivity(
+            $pdo,
+            $userId,
+            (string)($profile['name'] ?? 'Admin'),
+            'updated',
+            null,
+            "{$updatedCount} Selected Titles",
+            $summary,
+            [['field' => 'bulk_edit', 'label' => 'Bulk Edit', 'previousValue' => count($cleanIds) . ' selected', 'nextValue' => implode(', ', $changeLabels)]],
+            false,
+            null,
+            null
+        );
+
+        return ['ok' => true, 'status' => 200, 'updated_count' => $updatedCount];
     }
 }

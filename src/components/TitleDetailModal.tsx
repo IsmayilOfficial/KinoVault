@@ -7,6 +7,7 @@ import {
   Flag,
   FolderHeart,
   Layers,
+  Link2,
   Loader2,
   MessageSquare,
   MessageSquareWarning,
@@ -60,6 +61,7 @@ export function TitleDetailModal({
   onRatingUpdated,
 }: TitleDetailModalProps) {
   const [collectionMenuOpen, setCollectionMenuOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [comments, setComments] = useState<MediaCommentItem[]>([]);
   const [rating, setRating] = useState<MediaRatingSummary>({
     averageRating: item.averageRating ?? null,
@@ -430,6 +432,31 @@ export function TitleDetailModal({
                   )}
                 </div>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const url = `${window.location.origin}/?title=${encodeURIComponent(item.id)}`;
+                  navigator.clipboard?.writeText(url).then(() => {
+                    setCopiedLink(true);
+                    window.setTimeout(() => setCopiedLink(false), 2200);
+                  }).catch(() => undefined);
+                }}
+                aria-label={`Copy shareable link for ${item.title}`}
+                className="px-4 py-2.5 bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-[#D1D5DB] hover:text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+              >
+                {copiedLink ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-400" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Link2 className="w-4 h-4" />
+                    Copy Link
+                  </>
+                )}
+              </button>
 
               {onReportIssue && (
                 <button

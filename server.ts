@@ -136,12 +136,27 @@ function customRecordToMediaItem(rec: CustomMediaRecord): MediaItem {
   };
 }
 
+function applyMediaOverride(accountId: string, item: MediaItem, store: StoreSchema): MediaItem {
+  const ov = store.mediaOverrides.find(
+    (o) => o.accountId === accountId && o.mediaId === item.id && !o.episodeId
+  );
+  if (!ov) return item;
+  return {
+    ...item,
+    featured: ov.featured !== undefined ? ov.featured : item.featured,
+    maturityRating: ov.maturityRating !== undefined ? ov.maturityRating : item.maturityRating,
+    introStartSec: ov.introStartSec !== undefined ? ov.introStartSec : item.introStartSec,
+    introEndSec: ov.introEndSec !== undefined ? ov.introEndSec : item.introEndSec,
+    recapEndSec: ov.recapEndSec !== undefined ? ov.recapEndSec : item.recapEndSec,
+  };
+}
+
 function getAccountCatalog(accountId: string, store: StoreSchema): MediaItem[] {
   const customReleased = store.customMedia
     .filter((m) => m.accountId === accountId && !m.isUpcoming)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(customRecordToMediaItem);
-  return [...customReleased, ...MEDIA_CATALOG];
+  return [...customReleased, ...MEDIA_CATALOG].map((m) => applyMediaOverride(accountId, m, store));
 }
 
 function getAccountUpcoming(accountId: string, store: StoreSchema): MediaItem[] {
@@ -149,19 +164,21 @@ function getAccountUpcoming(accountId: string, store: StoreSchema): MediaItem[] 
     .filter((m) => m.accountId === accountId && m.isUpcoming)
     .sort((a, b) => b.createdAt - a.createdAt)
     .map(customRecordToMediaItem);
-  return [...customUpcoming, ...UPCOMING_CATALOG];
+  return [...customUpcoming, ...UPCOMING_CATALOG].map((m) => applyMediaOverride(accountId, m, store));
 }
 
 function findAccountMediaById(accountId: string, mediaId: string, store: StoreSchema): MediaItem | undefined {
   const custom = store.customMedia.find((m) => m.accountId === accountId && m.id === mediaId && !m.isUpcoming);
-  if (custom) return customRecordToMediaItem(custom);
-  return getMediaById(mediaId);
+  if (custom) return applyMediaOverride(accountId, customRecordToMediaItem(custom), store);
+  const builtIn = getMediaById(mediaId);
+  return builtIn ? applyMediaOverride(accountId, builtIn, store) : undefined;
 }
 
 function findAnyAccountMediaById(accountId: string, mediaId: string, store: StoreSchema): MediaItem | undefined {
   const custom = store.customMedia.find((m) => m.accountId === accountId && m.id === mediaId);
-  if (custom) return customRecordToMediaItem(custom);
-  return getAnyMediaById(mediaId);
+  if (custom) return applyMediaOverride(accountId, customRecordToMediaItem(custom), store);
+  const builtIn = getAnyMediaById(mediaId);
+  return builtIn ? applyMediaOverride(accountId, builtIn, store) : undefined;
 }
 
 const authRateLimiter = new SlidingRateLimiter(15, 15 * 60 * 1000);
@@ -1362,11 +1379,243 @@ async function startServer(): Promise<void> {
       }
     }
 
-    const chapters = getChaptersForMedia(chapterKey, durationSec);
+    const customChapters = store.chapters
+      .filter((c) => c.accountId === account.id && c.mediaId === media.id && (c.episodeId ?? null) === episodeId)
+      .sort((a, b) => a.startSec - b.startSec)
+      .map((c) => ({
+        id: c.id,
+        title: c.title,
+        startSec: c.startSec,
+        description: c.description,
+      }));
+
+    const chapters = customChapters.length > 0 ? customChapters : getChaptersForMedia(chapterKey, durationSec);
     res.json({
       mediaId: media.id,
       episodeId,
       chapters,
+    });
+  });
+
+  // Admin: Fetch chapters & skip-intro/recap markers for a film or episode
+  app.get('/api/admin/media/:mediaId/chapters', requireAdmin, (req: Request, res: Response) => {
+    const { account } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    const episodeId = typeof req.query.episodeId === 'string' && req.query.episodeId.trim()
+      ? req.query.episodeId.trim()
+      : null;
+
+    let durationSec = media.durationSeconds || 24;
+    let chapterKey = media.id;
+    let introStartSec: number | null = media.introStartSec ?? (media.mediaType === 'movie' ? 1 : 2);
+    let introEndSec: number | null = media.introEndSec ?? (media.mediaType === 'movie' ? 5 : 7);
+    let recapEndSec: number | null = media.recapEndSec ?? null;
+
+    if (episodeId) {
+      const episodes = getAccountEpisodes(account.id, media.id, store);
+      const ep = episodes.find((e) => e.id === episodeId);
+      if (!ep) {
+        res.status(404).json({ error: 'Episode not found.' });
+        return;
+      }
+      durationSec = ep.durationSeconds || durationSec;
+      chapterKey = ep.id;
+      introStartSec = ep.introStartSec ?? null;
+      introEndSec = ep.introEndSec ?? null;
+      recapEndSec = ep.recapEndSec ?? null;
+    }
+
+    const customRows = store.chapters
+      .filter((c) => c.accountId === account.id && c.mediaId === media.id && (c.episodeId ?? null) === episodeId)
+      .sort((a, b) => a.startSec - b.startSec);
+
+    const chapters = customRows.length > 0
+      ? customRows.map((c) => ({ id: c.id, title: c.title, startSec: c.startSec, description: c.description }))
+      : getChaptersForMedia(chapterKey, durationSec);
+
+    res.json({
+      mediaId: media.id,
+      episodeId,
+      durationSeconds: durationSec,
+      isCustom: customRows.length > 0,
+      introStartSec,
+      introEndSec,
+      recapEndSec,
+      chapters,
+    });
+  });
+
+  // Admin: Save Skip Intro / Recap timestamps for a film or episode
+  app.patch('/api/admin/media/:mediaId/markers', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    const episodeId = typeof req.body?.episodeId === 'string' && req.body.episodeId.trim()
+      ? req.body.episodeId.trim()
+      : null;
+
+    let maxDur = media.durationSeconds || 36000;
+    if (episodeId) {
+      const episodes = getAccountEpisodes(account.id, media.id, store);
+      const ep = episodes.find((e) => e.id === episodeId);
+      if (!ep) {
+        res.status(404).json({ error: 'Episode not found.' });
+        return;
+      }
+      maxDur = ep.durationSeconds || maxDur;
+    }
+
+    const parseSec = (val: unknown): number | null => {
+      if (val === null || val === undefined || val === '') return null;
+      const n = Number(val);
+      if (!Number.isFinite(n) || n < 0) return null;
+      return Math.min(maxDur, Math.round(n));
+    };
+
+    const introStartSec = parseSec(req.body?.introStartSec);
+    const introEndSec = parseSec(req.body?.introEndSec);
+    const recapEndSec = parseSec(req.body?.recapEndSec);
+
+    if (introStartSec !== null && introEndSec !== null && introEndSec < introStartSec) {
+      res.status(400).json({ error: 'Intro end time must be after or equal to intro start time.' });
+      return;
+    }
+
+    let existing = store.mediaOverrides.find(
+      (o) => o.accountId === account.id && o.mediaId === media.id && (o.episodeId ?? null) === episodeId
+    );
+    if (!existing) {
+      existing = { accountId: account.id, mediaId: media.id, episodeId, updatedAt: Date.now() };
+      store.mediaOverrides.push(existing);
+    }
+    existing.introStartSec = introStartSec;
+    existing.introEndSec = introEndSec;
+    existing.recapEndSec = recapEndSec;
+    existing.updatedAt = Date.now();
+
+    if (episodeId) {
+      const customEp = store.episodes.find(
+        (e) => e.accountId === account.id && e.mediaId === media.id && e.id === episodeId
+      );
+      if (customEp) {
+        customEp.introStartSec = introStartSec;
+        customEp.introEndSec = introEndSec;
+        customEp.recapEndSec = recapEndSec;
+      }
+    }
+
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile?.name || 'Admin',
+      action: 'updated',
+      mediaId: media.id,
+      mediaTitle: media.title,
+      summary: episodeId
+        ? `Updated skip markers for an episode of "${media.title}".`
+        : `Updated skip intro/recap markers for "${media.title}".`,
+      changedFields: [
+        { field: 'markers', label: 'Skip Timestamps', previousValue: '—', nextValue: `Intro ${introStartSec ?? 'off'}–${introEndSec ?? 'off'}s, Recap ${recapEndSec ?? 'off'}s` },
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
+    saveStore(store);
+    res.json({ ok: true, introStartSec, introEndSec, recapEndSec });
+  });
+
+  // Admin: Replace or append chapters for a film or episode
+  app.put('/api/admin/media/:mediaId/chapters', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    const episodeId = typeof req.body?.episodeId === 'string' && req.body.episodeId.trim()
+      ? req.body.episodeId.trim()
+      : null;
+    let maxDur = media.durationSeconds || 36000;
+    if (episodeId) {
+      const episodes = getAccountEpisodes(account.id, media.id, store);
+      const ep = episodes.find((e) => e.id === episodeId);
+      if (!ep) {
+        res.status(404).json({ error: 'Episode not found.' });
+        return;
+      }
+      maxDur = ep.durationSeconds || maxDur;
+    }
+
+    const rawChapters = Array.isArray(req.body?.chapters) ? req.body.chapters : null;
+    if (!rawChapters) {
+      res.status(400).json({ error: 'chapters array is required.' });
+      return;
+    }
+
+    const sanitized = rawChapters
+      .slice(0, 40)
+      .map((entry: any) => {
+        const title = sanitizeDisplayText(entry?.title ?? '', 80);
+        const description = sanitizeDisplayText(entry?.description ?? '', 180);
+        const startSec = Math.max(0, Math.min(maxDur, Math.round(Number(entry?.startSec) || 0)));
+        if (title.length < 2) return null;
+        return {
+          id: typeof entry?.id === 'string' && entry.id.trim() ? entry.id.trim().slice(0, 64) : crypto.randomUUID(),
+          accountId: account.id,
+          mediaId: media.id,
+          episodeId,
+          title,
+          description: description || undefined,
+          startSec,
+        };
+      })
+      .filter((x: any): x is NonNullable<typeof x> => x !== null)
+      .sort((a: any, b: any) => a.startSec - b.startSec);
+
+    store.chapters = store.chapters.filter(
+      (c) => !(c.accountId === account.id && c.mediaId === media.id && (c.episodeId ?? null) === episodeId)
+    );
+    store.chapters.push(...sanitized);
+
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile?.name || 'Admin',
+      action: 'updated',
+      mediaId: media.id,
+      mediaTitle: media.title,
+      summary: sanitized.length === 0
+        ? `Reset chapters on "${media.title}" to studio defaults.`
+        : `Saved ${sanitized.length} timeline chapter${sanitized.length === 1 ? '' : 's'} on "${media.title}".`,
+      changedFields: [
+        { field: 'chapters', label: 'Chapters', previousValue: '—', nextValue: `${sanitized.length} chapter(s)` },
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
+    saveStore(store);
+
+    res.json({
+      ok: true,
+      chapters: sanitized.map((c: { id: string; title: string; startSec: number; description?: string }) => ({
+        id: c.id,
+        title: c.title,
+        startSec: c.startSec,
+        description: c.description,
+      })),
+      isCustom: sanitized.length > 0,
     });
   });
 
@@ -1831,6 +2080,90 @@ async function startServer(): Promise<void> {
     res.status(201).json({ item: customRecordToMediaItem(record) });
   });
 
+  // Admin: Bulk edit featured flag and/or maturity rating across selected titles
+  app.post('/api/admin/media/bulk', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const rawIds: unknown[] = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const mediaIds: string[] = Array.from(
+      new Set<string>(
+        rawIds
+          .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim())
+      )
+    ).slice(0, 60);
+
+    if (mediaIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one title to update.' });
+      return;
+    }
+
+    const hasFeatured = typeof req.body?.featured === 'boolean';
+    const rawRating = typeof req.body?.maturityRating === 'string' ? req.body.maturityRating : '';
+    const nextRating: MaturityRating | null =
+      rawRating && Object.prototype.hasOwnProperty.call(MATURITY_LEVELS, rawRating)
+        ? (rawRating as MaturityRating)
+        : null;
+
+    if (!hasFeatured && !nextRating) {
+      res.status(400).json({ error: 'Specify featured status or maturity rating to update.' });
+      return;
+    }
+
+    const store = loadStore();
+    let updatedCount = 0;
+
+    for (const mediaId of mediaIds) {
+      const custom = store.customMedia.find((m) => m.accountId === account.id && m.id === mediaId);
+      const builtIn = getAnyMediaById(mediaId);
+      if (!custom && !builtIn) continue;
+
+      if (custom) {
+        if (hasFeatured && !custom.isUpcoming) custom.featured = Boolean(req.body.featured);
+        if (nextRating) custom.maturityRating = nextRating;
+      }
+
+      let ov = store.mediaOverrides.find(
+        (o) => o.accountId === account.id && o.mediaId === mediaId && !o.episodeId
+      );
+      if (!ov) {
+        ov = { accountId: account.id, mediaId, updatedAt: Date.now() };
+        store.mediaOverrides.push(ov);
+      }
+      if (hasFeatured && !(custom?.isUpcoming || builtIn?.isUpcoming)) {
+        ov.featured = Boolean(req.body.featured);
+      }
+      if (nextRating) {
+        ov.maturityRating = nextRating;
+      }
+      ov.updatedAt = Date.now();
+      updatedCount++;
+    }
+
+    if (updatedCount > 0) {
+      const parts: string[] = [];
+      if (hasFeatured) parts.push(req.body.featured ? 'Featured on Home' : 'Removed from Home Hero');
+      if (nextRating) parts.push(`Rating → ${nextRating}`);
+      appendMediaActivity(store, {
+        accountId: account.id,
+        adminAccountId: account.id,
+        adminProfileName: activeProfile?.name || 'Admin',
+        action: 'updated',
+        mediaId: null,
+        mediaTitle: `${updatedCount} titles (Bulk Edit)`,
+        summary: `Bulk updated ${updatedCount} title${updatedCount === 1 ? '' : 's'}: ${parts.join(', ')}.`,
+        changedFields: [
+          { field: 'bulk', label: 'Bulk Action', previousValue: 'Mixed', nextValue: parts.join(', ') },
+        ],
+        imageChanged: false,
+        previousImageUrl: null,
+        nextImageUrl: null,
+      });
+      saveStore(store);
+    }
+
+    res.json({ ok: true, updatedCount });
+  });
+
   app.patch('/api/admin/media/:id', requireAdmin, requireCsrf, (req: Request, res: Response) => {
     const store = loadStore();
     const existing = store.customMedia.find(
@@ -2077,9 +2410,20 @@ async function startServer(): Promise<void> {
         recapEndSec: ep.recapEndSec ?? null,
         isCustom: true,
       }));
-    return [...builtIn, ...custom].sort(
-      (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
-    );
+    return [...builtIn, ...custom]
+      .map((ep) => {
+        const ov = store.mediaOverrides.find(
+          (o) => o.accountId === accountId && o.mediaId === mediaId && o.episodeId === ep.id
+        );
+        if (!ov) return ep;
+        return {
+          ...ep,
+          introStartSec: ov.introStartSec !== undefined ? ov.introStartSec : ep.introStartSec,
+          introEndSec: ov.introEndSec !== undefined ? ov.introEndSec : ep.introEndSec,
+          recapEndSec: ov.recapEndSec !== undefined ? ov.recapEndSec : ep.recapEndSec,
+        };
+      })
+      .sort((a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber);
   };
 
   // Issue short-lived HMAC-SHA256 signed stream ticket bound to current session + profile + mediaId (+ optional episodeId)

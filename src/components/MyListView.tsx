@@ -5,7 +5,9 @@ import {
   ChevronDown,
   Film,
   FolderHeart,
+  Heart,
   List,
+  Play,
   RotateCcw,
   Search,
   X,
@@ -14,17 +16,19 @@ import type { CollectionItem, MaturityRating, MediaItem } from '../types';
 import { CinemaCard } from './CinemaCard';
 import { CollectionsTabPanel } from './CollectionsTabPanel';
 
-export type MyListTab = 'saved' | 'collections' | 'reminders';
+export type MyListTab = 'saved' | 'favorites' | 'collections' | 'reminders';
 type MyListSort = 'featured' | 'newest' | 'rated' | 'title' | 'in_progress';
 
 interface MyListViewProps {
   profileName: string;
   maxRating: MaturityRating;
   items: MediaItem[];
+  favoriteItems: MediaItem[];
   upcomingItems: MediaItem[];
   collections: CollectionItem[];
   initialTab?: MyListTab;
   tabNonce?: number;
+  highlightedCollectionId?: string | null;
   onPlay: (item: MediaItem) => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
@@ -43,6 +47,7 @@ interface MyListViewProps {
       description?: string;
       isShared?: boolean;
       pinToHome?: boolean;
+      mediaIds?: string[];
     }
   ) => Promise<void>;
   onDeleteCollection: (collectionId: string) => Promise<void>;
@@ -54,10 +59,12 @@ export function MyListView({
   profileName,
   maxRating,
   items,
+  favoriteItems,
   upcomingItems,
   collections,
   initialTab = 'saved',
   tabNonce = 0,
+  highlightedCollectionId = null,
   onPlay,
   onMoreInfo,
   onToggleWatchlist,
@@ -128,7 +135,7 @@ export function MyListView({
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 bg-[#12141A] border border-white/10 rounded-xl">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#12141A] border border-white/10 rounded-xl">
             <button
               type="button"
               onClick={() => setActiveTab('saved')}
@@ -139,6 +146,17 @@ export function MyListView({
               <List className="w-3.5 h-3.5" />
               Saved List
               <span className="font-mono-code tabular-nums opacity-75">({items.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('favorites')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'favorites' ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              <Heart className={`w-3.5 h-3.5 ${activeTab === 'favorites' ? 'fill-[#E50914] text-[#E50914]' : ''}`} />
+              Favorites
+              <span className="font-mono-code tabular-nums opacity-75">({favoriteItems.length})</span>
             </button>
             <button
               type="button"
@@ -212,6 +230,7 @@ export function MyListView({
       {activeTab === 'collections' ? (
         <CollectionsTabPanel
           collections={collections}
+          highlightedCollectionId={highlightedCollectionId}
           onCreateCollection={onCreateCollection}
           onUpdateCollection={onUpdateCollection}
           onDeleteCollection={onDeleteCollection}
@@ -219,6 +238,85 @@ export function MyListView({
           onPlay={onPlay}
           onMoreInfo={onMoreInfo}
         />
+      ) : activeTab === 'favorites' ? (
+        favoriteItems.length === 0 ? (
+          <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl space-y-2">
+            <Heart className="w-8 h-8 text-[#6B7280] mx-auto" />
+            <p className="text-sm font-medium text-white">No favorited titles yet</p>
+            <p className="text-xs text-[#9CA3AF] mb-4">
+              Tap the heart icon on any film or series to keep your all-time favorites in one quick spot.
+            </p>
+            <button
+              type="button"
+              onClick={onExplore}
+              className="mt-2 px-5 py-2.5 bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white rounded-lg"
+            >
+              Explore Library
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {favoriteItems.map((item) => (
+              <div
+                key={item.id}
+                className="bg-[#12141A] border border-white/10 hover:border-white/25 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-4 transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() => onMoreInfo(item)}
+                  className="w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-[#161820] shrink-0"
+                >
+                  <img
+                    src={item.backdropUrl}
+                    alt={item.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
+                  />
+                </button>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#9CA3AF] font-mono-code tabular-nums">
+                    <span>{item.year}</span>
+                    <span>·</span>
+                    <span>{item.mediaType === 'show' ? 'Series' : 'Film'}</span>
+                    <span>·</span>
+                    <span>{item.durationLabel}</span>
+                    <span>·</span>
+                    <span>{item.maturityRating}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onMoreInfo(item)}
+                    className="font-display text-lg font-bold text-white hover:underline text-left block"
+                  >
+                    {item.title}
+                  </button>
+                  <p className="text-xs text-[#D1D5DB] line-clamp-2">{item.tagline || item.synopsis}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!item.isUpcoming && (
+                    <button
+                      type="button"
+                      onClick={() => onPlay(item)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      {item.progressSeconds > 0 ? 'Resume' : 'Watch'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite(item)}
+                    aria-label={`Remove ${item.title} from Favorites`}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E50914]/15 hover:bg-[#E50914]/25 border border-[#E50914]/40 text-xs font-medium text-[#FCA5A5]"
+                  >
+                    <Heart className="w-3.5 h-3.5 fill-current" />
+                    Unfavorite
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
       ) : activeTab === 'reminders' ? (
         reminderItems.length === 0 ? (
           <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl space-y-2">

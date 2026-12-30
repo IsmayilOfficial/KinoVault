@@ -483,6 +483,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             echo json_encode($res);
             exit;
         }
+    } elseif ($action === 'admin_save_chapters' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $episodeId = isset($_POST['episode_id']) && trim((string)$_POST['episode_id']) !== '' ? trim((string)$_POST['episode_id']) : null;
+        $rawChapters = $_POST['chapters_json'] ?? ($_POST['chapters'] ?? '[]');
+        $chapters = is_array($rawChapters) ? $rawChapters : (json_decode((string)$rawChapters, true) ?: []);
+        $res = CatalogController::saveChapters($userId, $active, $mediaId, $episodeId, is_array($chapters) ? $chapters : []);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'admin_save_markers' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $episodeId = isset($_POST['episode_id']) && trim((string)$_POST['episode_id']) !== '' ? trim((string)$_POST['episode_id']) : null;
+        $res = CatalogController::saveMarkers($userId, $active, $mediaId, $episodeId, $_POST);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'admin_bulk_update_media' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $rawIds = $_POST['media_ids_json'] ?? ($_POST['media_ids'] ?? '[]');
+        $mediaIds = is_array($rawIds) ? $rawIds : (json_decode((string)$rawIds, true) ?: []);
+        $res = CatalogController::bulkUpdateMedia($userId, $active, is_array($mediaIds) ? $mediaIds : [], $_POST);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
     }
 }
 
@@ -730,6 +780,23 @@ if ($action === 'chapters' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson
         ? trim((string)$_GET['episode_id'])
         : null;
     $res = CatalogController::getChaptersForMedia($activeProfile, $mediaId, $episodeId);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
+if ($action === 'admin_chapters' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $mediaId = trim((string)($_GET['id'] ?? ''));
+    $episodeId = isset($_GET['episode_id']) && trim((string)$_GET['episode_id']) !== ''
+        ? trim((string)$_GET['episode_id'])
+        : null;
+    $res = CatalogController::getAdminChapters($activeProfile, $mediaId, $episodeId);
     http_response_code((int)$res['status']);
     echo json_encode($res);
     exit;

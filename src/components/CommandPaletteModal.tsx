@@ -6,6 +6,7 @@ import {
   Compass,
   Film,
   FolderHeart,
+  Heart,
   Home,
   LifeBuoy,
   List,
@@ -26,7 +27,7 @@ interface CommandEntry {
   badge?: string;
   thumbnailUrl?: string;
   action: () => void;
-  iconKey?: 'home' | 'browse' | 'list' | 'collections' | 'reminders' | 'history' | 'support' | 'notifications' | 'admin' | 'upcoming' | 'show' | 'movie';
+  iconKey?: 'home' | 'browse' | 'list' | 'favorites' | 'collections' | 'reminders' | 'history' | 'support' | 'notifications' | 'admin' | 'upcoming' | 'show' | 'movie';
 }
 
 interface CommandPaletteModalProps {
@@ -41,7 +42,7 @@ interface CommandPaletteModalProps {
   onPlayMedia: (item: MediaItem) => void;
   onSelectMedia: (item: MediaItem) => void;
   onNavigate: (section: NavSection) => void;
-  onOpenMyListTab: (tab: 'saved' | 'collections' | 'reminders') => void;
+  onOpenMyListTab: (tab: 'saved' | 'favorites' | 'collections' | 'reminders') => void;
   onOpenSupport: () => void;
   onOpenNotifications: () => void;
 }
@@ -52,6 +53,7 @@ function renderEntryIcon(iconKey: CommandEntry['iconKey']) {
     case 'home': return <Home className={cls} />;
     case 'browse': return <Compass className={cls} />;
     case 'list': return <List className={cls} />;
+    case 'favorites': return <Heart className="w-4 h-4 text-[#E50914] shrink-0" />;
     case 'collections': return <FolderHeart className={cls} />;
     case 'reminders': return <CalendarClock className={cls} />;
     case 'history': return <Clock className={cls} />;
@@ -175,6 +177,14 @@ export function CommandPaletteModal({
         meta: 'Saved watchlist titles',
         iconKey: 'list',
         action: () => { onClose(); onOpenMyListTab('saved'); },
+      },
+      {
+        id: 'act-favorites',
+        group: 'Quick Actions',
+        label: 'View Favorites',
+        meta: 'Hearted films and series with quick unfavorite',
+        iconKey: 'favorites',
+        action: () => { onClose(); onOpenMyListTab('favorites'); },
       },
       {
         id: 'act-collections',
