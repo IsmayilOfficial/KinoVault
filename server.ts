@@ -213,6 +213,7 @@ function sanitizeProfile(profile: ProfileRecord) {
     hasPin: profile.pinHash !== null,
     isPrimary: profile.isPrimary,
     pinLockedUntil: profile.pinLockedUntil > Date.now() ? profile.pinLockedUntil : 0,
+    defaultSubtitleCode: profile.defaultSubtitleCode ?? null,
   };
 }
 
@@ -848,6 +849,23 @@ async function startServer(): Promise<void> {
         return;
       }
       dbAccount.displayName = cleanHousehold;
+    }
+
+    if (req.body?.defaultSubtitleCode !== undefined) {
+      const rawSub = req.body.defaultSubtitleCode;
+      if (rawSub === null || rawSub === '' || rawSub === 'off') {
+        dbProfile.defaultSubtitleCode = rawSub === 'off' ? 'off' : null;
+      } else if (typeof rawSub === 'string') {
+        const cleaned = rawSub.trim().toLowerCase();
+        if (!/^[a-z]{2,3}(-[a-z]{2})?$/.test(cleaned)) {
+          res.status(400).json({ error: 'Invalid subtitle language code.' });
+          return;
+        }
+        dbProfile.defaultSubtitleCode = cleaned;
+      } else {
+        res.status(400).json({ error: 'Invalid subtitle language code.' });
+        return;
+      }
     }
 
     saveStore(store);
@@ -3179,6 +3197,133 @@ async function startServer(): Promise<void> {
     const store = loadStore();
     store.watchHistory = store.watchHistory.filter((h) => h.profileId !== profile.id);
     store.progress = store.progress.filter((p) => p.profileId !== profile.id);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // Timestamped Bookmarks & Scene Notes scoped strictly to active profile
+  app.get('/api/bookmarks', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const mediaIdFilter = typeof req.query.mediaId === 'string' ? sanitizeDisplayText(req.query.mediaId, 64) : '';
+    const hasEpisodeFilter = typeof req.query.episodeId === 'string';
+    const episodeIdFilter = hasEpisodeFilter ? sanitizeDisplayText(String(req.query.episodeId), 64) : '';
+
+    const bookmarks = store.bookmarks
+      .filter((b) => {
+        if (b.profileId !== profile!.id || b.accountId !== account.id) return false;
+        if (mediaIdFilter && b.mediaId !== mediaIdFilter) return false;
+        if (hasEpisodeFilter && (b.episodeId || '') !== episodeIdFilter) return false;
+        return true;
+      })
+      .sort((a, b) => (mediaIdFilter ? a.positionSec - b.positionSec : b.createdAt - a.createdAt))
+      .map((b) => {
+        const media = findAccountMediaById(account.id, b.mediaId, store);
+        if (!media || !isRatingAllowed(media.maturityRating, profile!.maxRating)) return null;
+        const ep = b.episodeId
+          ? getAccountEpisodes(account.id, media.id, store).find((e) => e.id === b.episodeId) ?? null
+          : null;
+        return {
+          id: b.id,
+          mediaId: media.id,
+          episodeId: ep?.id ?? null,
+          title: media.title,
+          mediaType: media.mediaType,
+          backdropUrl: ep?.thumbnailUrl ?? media.backdropUrl,
+          maturityRating: media.maturityRating,
+          episodeTitle: ep?.title ?? null,
+          seasonNumber: ep?.seasonNumber ?? null,
+          episodeNumber: ep?.episodeNumber ?? null,
+          positionSec: b.positionSec,
+          note: b.note,
+          createdAt: b.createdAt,
+        };
+      })
+      .filter(Boolean);
+
+    res.json({ bookmarks });
+  });
+
+  app.post('/api/bookmarks', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const mediaId = typeof req.body?.mediaId === 'string' ? sanitizeDisplayText(req.body.mediaId, 64) : '';
+    const media = findAccountMediaById(account.id, mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
+      res.status(403).json({ error: 'This title is restricted for the active profile.' });
+      return;
+    }
+
+    const rawEpisodeId = typeof req.body?.episodeId === 'string' ? sanitizeDisplayText(req.body.episodeId, 64) : '';
+    const validEpisode = rawEpisodeId
+      ? getAccountEpisodes(account.id, media.id, store).find((e) => e.id === rawEpisodeId) ?? null
+      : null;
+
+    const existingCount = store.bookmarks.filter(
+      (b) => b.profileId === profile!.id && b.accountId === account.id
+    ).length;
+    if (existingCount >= 100) {
+      res.status(400).json({ error: 'Maximum of 100 bookmarks per profile reached.' });
+      return;
+    }
+
+    const maxDur = validEpisode?.durationSeconds || media.durationSeconds || 36000;
+    const rawPos = Number(req.body?.positionSec);
+    if (!Number.isFinite(rawPos) || rawPos < 0) {
+      res.status(400).json({ error: 'Valid timestamp position is required.' });
+      return;
+    }
+    const positionSec = Math.max(0, Math.min(maxDur, Math.floor(rawPos)));
+    const note = sanitizeDisplayText(req.body?.note ?? '', 180);
+
+    const record = {
+      id: crypto.randomUUID(),
+      accountId: account.id,
+      profileId: profile!.id,
+      mediaId: media.id,
+      episodeId: validEpisode?.id ?? null,
+      positionSec,
+      note,
+      createdAt: Date.now(),
+    };
+    store.bookmarks.unshift(record);
+    saveStore(store);
+
+    res.status(201).json({
+      bookmark: {
+        id: record.id,
+        mediaId: media.id,
+        episodeId: validEpisode?.id ?? null,
+        title: media.title,
+        mediaType: media.mediaType,
+        backdropUrl: validEpisode?.thumbnailUrl ?? media.backdropUrl,
+        maturityRating: media.maturityRating,
+        episodeTitle: validEpisode?.title ?? null,
+        seasonNumber: validEpisode?.seasonNumber ?? null,
+        episodeNumber: validEpisode?.episodeNumber ?? null,
+        positionSec: record.positionSec,
+        note: record.note,
+        createdAt: record.createdAt,
+      },
+    });
+  });
+
+  app.delete('/api/bookmarks/:id', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const targetId = req.params.id;
+    const idx = store.bookmarks.findIndex(
+      (b) => b.id === targetId && b.profileId === profile!.id && b.accountId === account.id
+    );
+    if (idx === -1) {
+      res.status(404).json({ error: 'Bookmark not found.' });
+      return;
+    }
+    store.bookmarks.splice(idx, 1);
     saveStore(store);
     res.json({ ok: true });
   });

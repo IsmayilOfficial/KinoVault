@@ -2479,4 +2479,115 @@ final class CatalogController
 
         return ['ok' => true, 'status' => 200, 'updated_count' => $updatedCount];
     }
+
+    public static function listBookmarks(string $userId, array $profile, ?string $mediaId = null, ?string $episodeId = null): array
+    {
+        $pdo = Database::connection();
+        $allowedRatings = array_keys(array_filter(
+            Security::MATURITY_ORDER,
+            static fn(int $lvl): bool => $lvl <= (Security::MATURITY_ORDER[(string)$profile['max_rating']] ?? 0)
+        ));
+        $ratingPh = implode(',', array_fill(0, count($allowedRatings), '?'));
+        $params = [(string)$profile['id'], $userId];
+        $where = "b.profile_id = ? AND b.user_id = ? AND m.maturity_rating IN ({$ratingPh})";
+        $params = array_merge($params, $allowedRatings);
+
+        if ($mediaId !== null && $mediaId !== '') {
+            $where .= ' AND b.media_id = ?';
+            $params[] = $mediaId;
+        }
+        if ($episodeId !== null) {
+            if ($episodeId === '') {
+                $where .= ' AND b.episode_id IS NULL';
+            } else {
+                $where .= ' AND b.episode_id = ?';
+                $params[] = $episodeId;
+            }
+        }
+
+        $orderBy = ($mediaId !== null && $mediaId !== '') ? 'b.position_sec ASC' : 'b.created_at DESC';
+        $sql = "SELECT b.id, b.media_id, b.episode_id, b.position_sec, b.note, b.created_at,
+                       m.title, m.media_type, m.maturity_rating,
+                       COALESCE(e.thumbnail_url, m.backdrop_url) AS backdrop_url,
+                       e.title AS episode_title, e.season_number, e.episode_number
+                FROM media_bookmarks b
+                INNER JOIN media_items m ON m.id = b.media_id
+                LEFT JOIN media_episodes e ON e.id = b.episode_id AND e.media_id = b.media_id
+                WHERE {$where}
+                ORDER BY {$orderBy}
+                LIMIT 100";
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll() ?: [];
+    }
+
+    public static function createBookmark(string $userId, array $profile, string $mediaId, ?string $episodeId, int $positionSec, string $rawNote): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+
+        $pdo = Database::connection();
+        $cntStmt = $pdo->prepare('SELECT COUNT(*) FROM media_bookmarks WHERE profile_id = ? AND user_id = ?');
+        $cntStmt->execute([(string)$profile['id'], $userId]);
+        if ((int)$cntStmt->fetchColumn() >= 100) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Maximum of 100 bookmarks per profile reached.'];
+        }
+
+        $validEpisodeId = null;
+        $maxDuration = max(1, (int)($media['duration_seconds'] ?? 36000));
+        if ($episodeId !== null && $episodeId !== '') {
+            $epStmt = $pdo->prepare('SELECT id, duration_seconds FROM media_episodes WHERE id = ? AND media_id = ? LIMIT 1');
+            $epStmt->execute([$episodeId, $mediaId]);
+            $ep = $epStmt->fetch();
+            if ($ep) {
+                $validEpisodeId = (string)$ep['id'];
+                $maxDuration = max(1, (int)$ep['duration_seconds']);
+            }
+        }
+
+        $clampedPos = max(0, min($maxDuration, $positionSec));
+        $note = mb_substr(trim(strip_tags($rawNote)), 0, 180);
+        $id = sprintf(
+            '%04x%04x-%04x-%04x-%04x-%04x%04x%04x',
+            random_int(0, 0xffff), random_int(0, 0xffff),
+            random_int(0, 0xffff),
+            random_int(0, 0x0fff) | 0x4000,
+            random_int(0, 0x3fff) | 0x8000,
+            random_int(0, 0xffff), random_int(0, 0xffff), random_int(0, 0xffff)
+        );
+
+        $pdo->prepare(
+            'INSERT INTO media_bookmarks (id, user_id, profile_id, media_id, episode_id, position_sec, note)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )->execute([$id, $userId, (string)$profile['id'], $mediaId, $validEpisodeId, $clampedPos, $note]);
+
+        return [
+            'ok' => true,
+            'status' => 201,
+            'bookmark' => [
+                'id' => $id,
+                'media_id' => $mediaId,
+                'episode_id' => $validEpisodeId,
+                'position_sec' => $clampedPos,
+                'note' => $note,
+            ],
+        ];
+    }
+
+    public static function deleteBookmark(string $userId, array $profile, string $bookmarkId): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('DELETE FROM media_bookmarks WHERE id = ? AND profile_id = ? AND user_id = ?');
+        $stmt->execute([$bookmarkId, (string)$profile['id'], $userId]);
+        if ($stmt->rowCount() === 0) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Bookmark not found.'];
+        }
+        return ['ok' => true, 'status' => 200];
+    }
 }

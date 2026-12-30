@@ -1,4 +1,4 @@
-import { FastForward, Keyboard, Play, X } from 'lucide-react';
+import { FastForward, Keyboard, Moon, Play, X } from 'lucide-react';
 import { SHORTCUT_ITEMS } from './playerTypes';
 
 export interface UpNextTarget {
@@ -164,6 +164,55 @@ export function UpNextOverlay({ countdown, target, onPlayNow, onCancel }: UpNext
               Cancel
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface SleepTimerPausedOverlayProps {
+  visible: boolean;
+  onResume: () => void;
+  onClose: () => void;
+}
+
+export function SleepTimerPausedOverlay({ visible, onResume, onClose }: SleepTimerPausedOverlayProps) {
+  if (!visible) return null;
+  return (
+    <div
+      className="absolute inset-0 z-30 flex items-center justify-center bg-black/80 px-4"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div
+        role="dialog"
+        aria-label="Sleep timer paused playback"
+        className="w-full max-w-sm bg-[#12141A] border border-white/15 rounded-2xl p-6 text-center shadow-2xl space-y-4"
+      >
+        <div className="w-11 h-11 rounded-full bg-[#E50914]/15 border border-[#E50914]/40 flex items-center justify-center mx-auto">
+          <Moon className="w-5 h-5 text-[#E50914]" />
+        </div>
+        <div className="space-y-1">
+          <h3 className="font-display text-lg font-bold text-white">Sleep Timer Complete</h3>
+          <p className="text-xs text-[#9CA3AF]">
+            Playback has been paused so you can rest easy. Your progress was saved.
+          </p>
+        </div>
+        <div className="flex items-center gap-2.5 pt-1">
+          <button
+            type="button"
+            onClick={onResume}
+            className="flex-1 px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <Play className="w-3.5 h-3.5 fill-current" />
+            Keep Watching
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+          >
+            Exit
+          </button>
         </div>
       </div>
     </div>

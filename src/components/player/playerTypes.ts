@@ -32,12 +32,24 @@ export const CAPTION_OPACITY_OPTIONS: { value: CaptionBgOpacity; label: string }
   { value: 100, label: '100%' },
 ];
 
+export type SleepTimerMode = 'off' | '15' | '30' | '45' | '60' | 'end';
+
+export const SLEEP_TIMER_OPTIONS: { id: SleepTimerMode; label: string; minutes?: number }[] = [
+  { id: 'off', label: 'Off' },
+  { id: '15', label: '15 min', minutes: 15 },
+  { id: '30', label: '30 min', minutes: 30 },
+  { id: '45', label: '45 min', minutes: 45 },
+  { id: '60', label: '60 min', minutes: 60 },
+  { id: 'end', label: 'End of Title' },
+];
+
 export const SHORTCUT_ITEMS: { keys: string[]; label: string }[] = [
   { keys: ['Space', 'K'], label: 'Play or pause playback' },
   { keys: ['←', '→'], label: 'Seek backward / forward 5s' },
   { keys: ['↑', '↓'], label: 'Adjust volume by 10%' },
   { keys: ['[', ']'], label: 'Decrease / increase speed' },
   { keys: ['S'], label: 'Skip Recap or Intro (when shown)' },
+  { keys: ['B'], label: 'Open / close bookmarks & notes' },
   { keys: ['L'], label: 'Open / close chapters list' },
   { keys: ['P'], label: 'Toggle Picture-in-Picture' },
   { keys: ['C'], label: 'Toggle audio & subtitles menu' },
@@ -131,6 +143,24 @@ export function savePlayerPrefs(profileId: string | undefined, prefs: StoredPlay
   if (!profileId) return;
   try {
     window.localStorage.setItem(`kv_player_prefs_${profileId}`, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+export function loadAutoPlayNext(): boolean {
+  try {
+    const raw = window.localStorage.getItem('kv_autoplay_next');
+    if (raw === null) return true;
+    return raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function saveAutoPlayNext(enabled: boolean): void {
+  try {
+    window.localStorage.setItem('kv_autoplay_next', enabled ? 'true' : 'false');
   } catch {
     // Ignore storage quota restrictions
   }

@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { Bell, CalendarClock, Check, Film, Heart, Info, Play, Plus } from 'lucide-react';
+import { Bell, CalendarClock, Check, Eye, Film, Heart, Info, Loader2, Play, Plus, X } from 'lucide-react';
+import { apiRequest } from '../lib/api';
 import {
   getAgeRatingBadgeClasses,
   getDisplayAgeRating,
   isRatingAllowed,
 } from '../lib/maturity';
-import type { MaturityRating, MediaItem, ReleaseStatus } from '../types';
+import type { MaturityRating, MediaItem, ReleaseStatus, StreamTicketResponse } from '../types';
 
 interface CinemaCardProps {
   item: MediaItem;
@@ -39,9 +40,36 @@ export function CinemaCard({
 }: CinemaCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [localFavorite, setLocalFavorite] = useState(Boolean(item.isFavorite));
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewUrl, setPreviewUrl] = useState('');
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
 
   if (!isRatingAllowed(item.maturityRating, maxRating)) {
     return null;
+  }
+
+  async function handleStartPreview() {
+    setPreviewOpen(true);
+    setPreviewError('');
+    if (previewUrl) return;
+    setPreviewLoading(true);
+    try {
+      const res = await apiRequest<StreamTicketResponse>(
+        `/api/stream/${encodeURIComponent(item.id)}/ticket`,
+        { method: 'POST', body: {} }
+      );
+      setPreviewUrl(res.streamUrl);
+    } catch {
+      setPreviewError('Preview unavailable.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  }
+
+  function handleClosePreview() {
+    setPreviewOpen(false);
+    setPreviewError('');
   }
 
   const isFavorited = onToggleFavorite ? Boolean(item.isFavorite) : localFavorite;
@@ -236,6 +264,22 @@ export function CinemaCard({
           )}
 
           <div className="flex items-center gap-1.5">
+            {!isUpcoming && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleStartPreview();
+                }}
+                aria-label={`Quick preview for ${item.title}`}
+                title="Quick muted preview"
+                className="px-2 py-1.5 rounded-md bg-black/80 hover:bg-black text-white text-[11px] font-medium border border-white/20 inline-flex items-center gap-1 transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Preview</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => onToggleWatchlist(item)}
@@ -278,6 +322,73 @@ export function CinemaCard({
             </button>
           </div>
         </div>
+
+        {/* Inline Quick-Preview Muted Player Overlay */}
+        {previewOpen && (
+          <div
+            className="absolute inset-0 z-30 bg-black flex items-center justify-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {previewLoading ? (
+              <div className="inline-flex items-center gap-2 text-xs text-[#D1D5DB]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#E50914]" />
+                Loading preview...
+              </div>
+            ) : previewError ? (
+              <div className="text-xs text-[#FCA5A5] px-4 text-center">{previewError}</div>
+            ) : previewUrl ? (
+              <video
+                src={previewUrl}
+                poster={item.backdropUrl}
+                autoPlay
+                muted
+                loop
+                playsInline
+                controlsList="nodownload"
+                onContextMenu={(e) => e.preventDefault()}
+                className="w-full h-full object-cover"
+              />
+            ) : null}
+
+            <div className="absolute inset-x-0 bottom-0 p-2.5 bg-gradient-to-t from-black/90 via-black/45 to-transparent flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClosePreview();
+                    onPlay(item);
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-[#E50914] hover:bg-[#C80812] text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  Play Full
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClosePreview();
+                    onMoreInfo(item);
+                  }}
+                  className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[11px] font-medium"
+                >
+                  Details
+                </button>
+              </div>
+              <span className="font-mono-code text-[10px] text-white/75 uppercase tracking-wider">
+                Muted Preview
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleClosePreview}
+              aria-label="Close preview"
+              className="absolute top-2 right-2 p-1.5 rounded-full bg-black/75 hover:bg-black text-white border border-white/20"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Continue Watching Progress Track */}
         {progressPct > 0 && (

@@ -1,18 +1,42 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { CheckCircle2, Clock, Film, Play, Search, Trash2, X } from 'lucide-react';
+import { Bookmark, CheckCircle2, Clock, Film, Play, Search, Trash2, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
-import type { AccountInfo, AvatarKey, EpisodeItem, MediaItem, UserProfile, WatchHistoryEntry } from '../types';
+import type {
+  AccountInfo,
+  AvatarKey,
+  BookmarksResponse,
+  EpisodeItem,
+  MediaBookmarkItem,
+  MediaItem,
+  UserProfile,
+  WatchHistoryEntry,
+} from '../types';
 import { ConfirmDialog } from './admin/adminUtils';
+import { formatTime } from './player/playerTypes';
 import { AVATAR_KEYS, ProfileAvatar } from './ProfileAvatar';
 
 type HistoryFilter = 'all' | 'in_progress' | 'completed' | 'movie' | 'show';
+
+const SUBTITLE_DEFAULT_OPTIONS: { value: string; label: string }[] = [
+  { value: '', label: 'Remember last used' },
+  { value: 'off', label: 'Off by default' },
+  { value: 'en-cc', label: 'English [CC]' },
+  { value: 'es', label: 'Español' },
+  { value: 'fr', label: 'Français' },
+];
 
 interface ProfileHistoryViewProps {
   account: AccountInfo;
   activeProfile: UserProfile;
   catalog: MediaItem[];
   onProfileUpdated: (profile: UserProfile, account: AccountInfo) => void;
-  onPlayMedia: (item: MediaItem, episode?: EpisodeItem | null) => void;
+  onPlayMedia: (
+    item: MediaItem,
+    episode?: EpisodeItem | null,
+    allEpisodes?: EpisodeItem[],
+    initialPositionSeconds?: number | null
+  ) => void;
+  onHistoryCleared?: () => void;
   onBrowse: () => void;
 }
 
@@ -35,10 +59,14 @@ export function ProfileHistoryView({
   catalog,
   onProfileUpdated,
   onPlayMedia,
+  onHistoryCleared,
   onBrowse,
 }: ProfileHistoryViewProps) {
   const [name, setName] = useState(activeProfile.name);
   const [avatarKey, setAvatarKey] = useState<AvatarKey>(activeProfile.avatarKey);
+  const [defaultSubtitleCode, setDefaultSubtitleCode] = useState<string>(
+    activeProfile.defaultSubtitleCode ?? ''
+  );
   const [displayName, setDisplayName] = useState(account.displayName);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
@@ -51,9 +79,13 @@ export function ProfileHistoryView({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
 
+  const [bookmarks, setBookmarks] = useState<MediaBookmarkItem[]>([]);
+  const [loadingBookmarks, setLoadingBookmarks] = useState(true);
+
   useEffect(() => {
     setName(activeProfile.name);
     setAvatarKey(activeProfile.avatarKey);
+    setDefaultSubtitleCode(activeProfile.defaultSubtitleCode ?? '');
     setDisplayName(account.displayName);
   }, [account.displayName, activeProfile]);
 
@@ -69,9 +101,22 @@ export function ProfileHistoryView({
     }
   }, []);
 
+  const loadBookmarks = useCallback(async () => {
+    setLoadingBookmarks(true);
+    try {
+      const data = await apiRequest<BookmarksResponse>('/api/bookmarks');
+      setBookmarks(data.bookmarks);
+    } catch {
+      setBookmarks([]);
+    } finally {
+      setLoadingBookmarks(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadHistory();
-  }, [loadHistory]);
+    void loadBookmarks();
+  }, [loadBookmarks, loadHistory]);
 
   async function handleSaveProfile(e: FormEvent) {
     e.preventDefault();
@@ -86,6 +131,7 @@ export function ProfileHistoryView({
           body: {
             name,
             avatarKey,
+            defaultSubtitleCode: defaultSubtitleCode === '' ? null : defaultSubtitleCode,
             ...(activeProfile.isPrimary ? { displayName } : {}),
           },
         }
@@ -116,10 +162,42 @@ export function ProfileHistoryView({
       await apiRequest('/api/history', { method: 'DELETE' });
       setHistory([]);
       setConfirmClearAll(false);
+      onHistoryCleared?.();
     } catch {
       // Ignore transient errors
     } finally {
       setClearingAll(false);
+    }
+  }
+
+  async function handleDeleteBookmark(id: string) {
+    try {
+      await apiRequest(`/api/bookmarks/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      setBookmarks((prev) => prev.filter((b) => b.id !== id));
+    } catch {
+      // Ignore transient errors
+    }
+  }
+
+  function handleJumpToBookmark(bm: MediaBookmarkItem) {
+    const mediaItem = catalog.find((m) => m.id === bm.mediaId);
+    if (!mediaItem) return;
+    if (bm.episodeId) {
+      const ep: EpisodeItem = {
+        id: bm.episodeId,
+        mediaId: bm.mediaId,
+        seasonNumber: bm.seasonNumber ?? 1,
+        episodeNumber: bm.episodeNumber ?? 1,
+        title: bm.episodeTitle ?? 'Episode',
+        synopsis: mediaItem.synopsis,
+        durationLabel: mediaItem.durationLabel,
+        durationSeconds: mediaItem.durationSeconds || 24,
+        thumbnailUrl: bm.backdropUrl,
+        progressSeconds: bm.positionSec,
+      };
+      onPlayMedia(mediaItem, ep, undefined, bm.positionSec);
+    } else {
+      onPlayMedia(mediaItem, null, undefined, bm.positionSec);
     }
   }
 
@@ -261,6 +339,24 @@ export function ProfileHistoryView({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="prof-sub-default" className="block text-xs font-medium text-[#D1D5DB] mb-1.5">
+                Default Subtitle Language
+              </label>
+              <select
+                id="prof-sub-default"
+                value={defaultSubtitleCode}
+                onChange={(e) => setDefaultSubtitleCode(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-[#08090B] border border-white/15 rounded-lg text-sm text-white focus:outline-none focus:border-[#E50914]"
+              >
+                {SUBTITLE_DEFAULT_OPTIONS.map((opt) => (
+                  <option key={opt.value || 'auto'} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <button
@@ -459,6 +555,90 @@ export function ProfileHistoryView({
           )}
         </section>
       </div>
+
+      {/* Saved Bookmarks & Scene Notes */}
+      <section className="bg-[#12141A] border border-white/10 rounded-2xl p-6 space-y-5">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <Bookmark className="w-4 h-4 text-[#E50914]" />
+            <h2 className="font-display text-lg font-semibold text-white">
+              Saved Bookmarks &amp; Scene Notes
+            </h2>
+            <span className="font-mono-code tabular-nums text-xs text-[#9CA3AF]">
+              ({bookmarks.length})
+            </span>
+          </div>
+          <span className="text-xs text-[#9CA3AF] hidden sm:inline">
+            Capture moments right inside the video player (B)
+          </span>
+        </div>
+
+        {loadingBookmarks ? (
+          <div className="py-8 text-center text-xs text-[#9CA3AF]">Loading saved bookmarks...</div>
+        ) : bookmarks.length === 0 ? (
+          <div className="py-10 text-center bg-[#08090B] border border-white/10 rounded-xl text-xs text-[#9CA3AF]">
+            No scene bookmarks yet. While watching any title, press <kbd className="font-mono-code px-1.5 py-0.5 rounded bg-white/10 text-white">B</kbd> or click the Bookmark button in the player bar to save a moment.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            {bookmarks.map((bm) => {
+              const hasMedia = catalog.some((m) => m.id === bm.mediaId);
+              return (
+                <article
+                  key={bm.id}
+                  className="rounded-xl bg-[#08090B] border border-white/10 p-3.5 flex items-start gap-3.5"
+                >
+                  <div className="w-24 aspect-video rounded-lg overflow-hidden bg-[#12141A] border border-white/10 shrink-0">
+                    <img
+                      src={bm.backdropUrl}
+                      alt={bm.title}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-white truncate">{bm.title}</span>
+                      {bm.episodeId && bm.seasonNumber && bm.episodeNumber && (
+                        <span className="font-mono-code tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-[#E5E7EB]">
+                          S{bm.seasonNumber} E{bm.episodeNumber}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#D1D5DB] leading-snug line-clamp-2">
+                      {bm.note || 'Saved scene marker'}
+                    </p>
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      {hasMedia ? (
+                        <button
+                          type="button"
+                          onClick={() => handleJumpToBookmark(bm)}
+                          className="px-2.5 py-1 rounded-md bg-[#E50914]/15 hover:bg-[#E50914]/30 border border-[#E50914]/40 text-[11px] font-mono-code tabular-nums font-semibold text-[#FCA5A5] inline-flex items-center gap-1 transition-colors"
+                        >
+                          <Play className="w-3 h-3 fill-current" />
+                          Jump to {formatTime(bm.positionSec)}
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-mono-code text-[#9CA3AF]">
+                          {formatTime(bm.positionSec)}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteBookmark(bm.id)}
+                        aria-label={`Delete bookmark on ${bm.title}`}
+                        className="p-1.5 text-[#9CA3AF] hover:text-[#FCA5A5] hover:bg-[#E50914]/15 rounded-lg transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       <ConfirmDialog
         open={confirmClearAll}

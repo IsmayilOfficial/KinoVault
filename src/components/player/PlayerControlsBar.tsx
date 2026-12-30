@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import {
   Bookmark,
+  BookmarkPlus,
   Maximize,
   Minimize,
+  Moon,
   Pause,
   PictureInPicture2,
   Play,
@@ -12,8 +14,8 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { ChapterMarker } from '../../types';
-import { findActiveChapter, formatTime } from './playerTypes';
+import type { ChapterMarker, MediaBookmarkItem } from '../../types';
+import { findActiveChapter, formatTime, type SleepTimerMode } from './playerTypes';
 
 interface PlayerControlsBarProps {
   visible: boolean;
@@ -27,8 +29,13 @@ interface PlayerControlsBarProps {
   isPip: boolean;
   pipSupported: boolean;
   chapters: ChapterMarker[];
+  bookmarks: MediaBookmarkItem[];
   activeChapter: ChapterMarker | null;
   chaptersMenuOpen: boolean;
+  bookmarksMenuOpen: boolean;
+  sleepMenuOpen: boolean;
+  sleepTimerMode: SleepTimerMode;
+  sleepRemainingSec: number | null;
   trackMenuOpen: boolean;
   selectedSubtitleCode: string;
   subtitleSummaryLabel: string;
@@ -39,6 +46,8 @@ interface PlayerControlsBarProps {
   onToggleMute: () => void;
   onVolumeChange: (val: number) => void;
   onToggleChaptersMenu: () => void;
+  onToggleBookmarksMenu: () => void;
+  onToggleSleepMenu: () => void;
   onToggleTrackMenu: () => void;
   onCyclePlaybackRate: () => void;
   onTogglePip: () => void;
@@ -57,8 +66,13 @@ export function PlayerControlsBar({
   isPip,
   pipSupported,
   chapters,
+  bookmarks,
   activeChapter,
   chaptersMenuOpen,
+  bookmarksMenuOpen,
+  sleepMenuOpen,
+  sleepTimerMode,
+  sleepRemainingSec,
   trackMenuOpen,
   selectedSubtitleCode,
   subtitleSummaryLabel,
@@ -69,6 +83,8 @@ export function PlayerControlsBar({
   onToggleMute,
   onVolumeChange,
   onToggleChaptersMenu,
+  onToggleBookmarksMenu,
+  onToggleSleepMenu,
   onToggleTrackMenu,
   onCyclePlaybackRate,
   onTogglePip,
@@ -137,6 +153,20 @@ export function PlayerControlsBar({
                   title={`${ch.title} (${formatTime(ch.startSec)})`}
                   style={{ left: `${leftPct}%` }}
                   className="pointer-events-none absolute z-20 w-0.5 h-3 bg-white/90 rounded-full -translate-x-1/2 shadow"
+                />
+              );
+            })}
+          {bookmarks
+            .filter((bm) => bm.positionSec >= 0 && bm.positionSec <= safeDuration)
+            .map((bm) => {
+              const leftPct = (bm.positionSec / safeDuration) * 100;
+              return (
+                <span
+                  key={bm.id}
+                  aria-hidden="true"
+                  title={`Bookmark ${formatTime(bm.positionSec)}${bm.note ? `: ${bm.note}` : ''}`}
+                  style={{ left: `${leftPct}%` }}
+                  className="pointer-events-none absolute z-20 w-2 h-2 bg-amber-400 border border-black/70 rounded-full -translate-x-1/2 shadow"
                 />
               );
             })}
@@ -230,6 +260,46 @@ export function PlayerControlsBar({
               <span className="hidden xl:inline">Chapters</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={onToggleBookmarksMenu}
+            aria-label="Bookmarks and scene notes"
+            aria-expanded={bookmarksMenuOpen}
+            title="Bookmarks & scene notes (B)"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              bookmarksMenuOpen || bookmarks.length > 0
+                ? bookmarksMenuOpen
+                  ? 'bg-[#E50914] text-white'
+                  : 'bg-white/10 hover:bg-white/20 text-amber-300'
+                : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+          >
+            <BookmarkPlus className="w-4 h-4" />
+            {bookmarks.length > 0 && (
+              <span className="font-mono-code tabular-nums text-[11px]">{bookmarks.length}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleSleepMenu}
+            aria-label="Sleep timer"
+            aria-expanded={sleepMenuOpen}
+            title="Sleep timer"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              sleepMenuOpen || sleepTimerMode !== 'off'
+                ? 'bg-[#E50914] text-white'
+                : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+          >
+            <Moon className="w-4 h-4" />
+            {sleepTimerMode !== 'off' && (
+              <span className="hidden sm:inline font-mono-code tabular-nums text-[11px]">
+                {sleepTimerMode === 'end' ? 'End' : formatTime(sleepRemainingSec ?? 0)}
+              </span>
+            )}
+          </button>
 
           <button
             type="button"

@@ -1,4 +1,4 @@
-import { Bookmark, Check, Languages, X } from 'lucide-react';
+import { Bookmark, Check, Languages, Moon, X } from 'lucide-react';
 import type { AudioTrackOption, ChapterMarker, SubtitleTrackOption } from '../../types';
 import {
   CAPTION_OPACITY_OPTIONS,
@@ -6,9 +6,11 @@ import {
   formatTime,
   getCaptionBgClass,
   getCaptionSizeClass,
+  SLEEP_TIMER_OPTIONS,
   type CaptionBgOpacity,
   type CaptionSize,
   type CaptionStylePrefs,
+  type SleepTimerMode,
 } from './playerTypes';
 
 interface AudioSubtitlesMenuProps {
@@ -18,6 +20,8 @@ interface AudioSubtitlesMenuProps {
   activeAudioCode: string;
   selectedSubtitleCode: string;
   captionStyle: CaptionStylePrefs;
+  autoPlayNext: boolean;
+  onToggleAutoPlayNext: () => void;
   onSelectAudio: (code: string) => void;
   onSelectSubtitle: (code: string) => void;
   onChangeCaptionStyle: (next: CaptionStylePrefs) => void;
@@ -31,6 +35,8 @@ export function AudioSubtitlesMenu({
   activeAudioCode,
   selectedSubtitleCode,
   captionStyle,
+  autoPlayNext,
+  onToggleAutoPlayNext,
   onSelectAudio,
   onSelectSubtitle,
   onChangeCaptionStyle,
@@ -199,6 +205,29 @@ export function AudioSubtitlesMenu({
           </span>
         </div>
       </div>
+
+      {/* Playback Behavior Toggle */}
+      <div className="border-t border-white/10 pt-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-xs font-medium text-white">Auto-play next episode</div>
+          <div className="text-[11px] text-[#9CA3AF]">Start countdown automatically when playback ends</div>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={autoPlayNext}
+          onClick={onToggleAutoPlayNext}
+          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border border-white/15 transition-colors ${
+            autoPlayNext ? 'bg-[#E50914]' : 'bg-[#08090B]'
+          }`}
+        >
+          <span
+            className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform transition-transform mt-px ${
+              autoPlayNext ? 'translate-x-5' : 'translate-x-0.5'
+            }`}
+          />
+        </button>
+      </div>
     </div>
   );
 }
@@ -273,6 +302,79 @@ export function ChaptersMenu({
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+interface SleepTimerMenuProps {
+  open: boolean;
+  mode: SleepTimerMode;
+  remainingSeconds: number | null;
+  onSelectMode: (mode: SleepTimerMode) => void;
+  onClose: () => void;
+}
+
+export function SleepTimerMenu({
+  open,
+  mode,
+  remainingSeconds,
+  onSelectMode,
+  onClose,
+}: SleepTimerMenuProps) {
+  if (!open) return null;
+  return (
+    <div
+      role="dialog"
+      aria-label="Sleep timer"
+      className="absolute right-0 bottom-14 z-30 w-[min(90vw,280px)] rounded-xl bg-[#12141A]/95 backdrop-blur-md border border-white/15 shadow-2xl p-4 space-y-3"
+    >
+      <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
+        <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-white">
+          <Moon className="w-4 h-4 text-[#E50914]" />
+          Sleep Timer
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close sleep timer menu"
+          className="p-1 text-[#9CA3AF] hover:text-white rounded transition-colors"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {mode !== 'off' && (
+        <div className="rounded-lg bg-[#08090B] border border-white/10 px-3 py-2 flex items-center justify-between text-xs">
+          <span className="text-[#9CA3AF]">Pausing in</span>
+          <span className="font-mono-code tabular-nums text-white font-semibold">
+            {mode === 'end' ? 'End of Title' : formatTime(remainingSeconds ?? 0)}
+          </span>
+        </div>
+      )}
+
+      <div className="space-y-1">
+        {SLEEP_TIMER_OPTIONS.map((opt) => {
+          const active = opt.id === mode;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                onSelectMode(opt.id);
+                onClose();
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-xs transition-colors ${
+                active
+                  ? 'bg-[#E50914]/20 border border-[#E50914]/50 text-white'
+                  : 'text-[#D1D5DB] hover:bg-white/10 border border-transparent'
+              }`}
+            >
+              <span className="font-medium">{opt.label}</span>
+              {active && <Check className="w-3.5 h-3.5 text-[#E50914]" />}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

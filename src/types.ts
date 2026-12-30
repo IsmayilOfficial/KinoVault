@@ -50,6 +50,7 @@ export interface UserProfile {
   hasPin: boolean;
   isPrimary: boolean;
   pinLockedUntil: number;
+  defaultSubtitleCode?: string | null;
 }
 
 export interface AuthStateResponse {
@@ -431,4 +432,24 @@ export interface NotificationsResponse {
   unreadCount: number;
   remindersCount: number;
   lastReadAt: number;
+}
+
+export interface MediaBookmarkItem {
+  id: string;
+  mediaId: string;
+  episodeId: string | null;
+  title: string;
+  mediaType: MediaType;
+  backdropUrl: string;
+  maturityRating: MaturityRating;
+  episodeTitle?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+  positionSec: number;
+  note: string;
+  createdAt: number;
+}
+
+export interface BookmarksResponse {
+  bookmarks: MediaBookmarkItem[];
 }

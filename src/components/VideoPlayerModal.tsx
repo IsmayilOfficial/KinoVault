@@ -3,24 +3,37 @@ import { ArrowLeft, Keyboard, MessageSquareWarning, Shield } from 'lucide-react'
 import { ApiError, apiRequest } from '../lib/api';
 import type {
   AudioTrackOption,
+  BookmarksResponse,
   ChapterMarker,
   EpisodeItem,
+  MediaBookmarkItem,
   MediaChaptersResponse,
   MediaItem,
   StreamTicketResponse,
   SubtitleTrackOption,
 } from '../types';
+import { PlayerBookmarksMenu } from './player/PlayerBookmarksMenu';
 import { PlayerControlsBar } from './player/PlayerControlsBar';
-import { AudioSubtitlesMenu, ChaptersMenu } from './player/PlayerMenus';
-import { ShortcutsOverlay, SkipMarkerButton, UpNextOverlay, type UpNextTarget } from './player/PlayerOverlays';
+import { AudioSubtitlesMenu, ChaptersMenu, SleepTimerMenu } from './player/PlayerMenus';
+import {
+  ShortcutsOverlay,
+  SkipMarkerButton,
+  SleepTimerPausedOverlay,
+  UpNextOverlay,
+  type UpNextTarget,
+} from './player/PlayerOverlays';
 import {
   findActiveChapter,
   getCaptionBgClass,
   getCaptionSizeClass,
+  loadAutoPlayNext,
   loadPlayerPrefs,
   PLAYBACK_RATES,
+  saveAutoPlayNext,
   savePlayerPrefs,
+  SLEEP_TIMER_OPTIONS,
   type CaptionStylePrefs,
+  type SleepTimerMode,
 } from './player/playerTypes';
 
 interface VideoPlayerModalProps {
@@ -29,6 +42,8 @@ interface VideoPlayerModalProps {
   nextEpisode?: EpisodeItem | null;
   nextItem?: MediaItem | null;
   profileId?: string;
+  defaultSubtitleCode?: string | null;
+  initialPositionSeconds?: number | null;
   onClose: () => void;
   onProgressUpdated: (mediaId: string, positionSeconds: number, episodeId?: string | null) => void;
   onPlayNext?: (item: MediaItem) => void;
@@ -42,6 +57,8 @@ export function VideoPlayerModal({
   nextEpisode = null,
   nextItem = null,
   profileId,
+  defaultSubtitleCode = null,
+  initialPositionSeconds = null,
   onClose,
   onProgressUpdated,
   onPlayNext,
@@ -80,13 +97,23 @@ export function VideoPlayerModal({
     [subtitleTracks]
   );
 
-  const startPosition = episode ? (episode.progressSeconds ?? 0) : (item.progressSeconds || 0);
+  const effectiveDefaultSub = defaultSubtitleCode ?? initialPrefs.subtitleCode;
+  const startPosition =
+    typeof initialPositionSeconds === 'number' && Number.isFinite(initialPositionSeconds) && initialPositionSeconds >= 0
+      ? initialPositionSeconds
+      : episode
+        ? (episode.progressSeconds ?? 0)
+        : (item.progressSeconds || 0);
   const targetDuration = episode ? (episode.durationSeconds || 24) : (item.durationSeconds || 24);
   const posterUrl = episode?.thumbnailUrl || item.backdropUrl;
 
   const [streamUrl, setStreamUrl] = useState('');
   const [watermark, setWatermark] = useState('');
   const [chapters, setChapters] = useState<ChapterMarker[]>([]);
+  const [bookmarks, setBookmarks] = useState<MediaBookmarkItem[]>([]);
+  const [loadingBookmarks, setLoadingBookmarks] = useState(false);
+  const [savingBookmark, setSavingBookmark] = useState(false);
+  const [bookmarkError, setBookmarkError] = useState('');
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(initialPrefs.muted);
   const [volume, setVolume] = useState(initialPrefs.volume);
@@ -94,16 +121,22 @@ export function VideoPlayerModal({
   const [duration, setDuration] = useState(targetDuration);
   const [playbackRate, setPlaybackRate] = useState(initialPrefs.playbackRate);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePrefs>(initialPrefs.captionStyle);
+  const [autoPlayNext, setAutoPlayNext] = useState<boolean>(() => loadAutoPlayNext());
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [streamError, setStreamError] = useState('');
   const [selectedAudioCode, setSelectedAudioCode] = useState<string>(audioTracks[0]?.code ?? 'en');
   const [selectedSubtitleCode, setSelectedSubtitleCode] = useState<string>(() =>
-    resolvePreferredSubtitle(initialPrefs.subtitleCode)
+    resolvePreferredSubtitle(effectiveDefaultSub)
   );
   const [trackMenuOpen, setTrackMenuOpen] = useState(false);
   const [chaptersMenuOpen, setChaptersMenuOpen] = useState(false);
+  const [bookmarksMenuOpen, setBookmarksMenuOpen] = useState(false);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
+  const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [sleepPausedVisible, setSleepPausedVisible] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
 
@@ -121,18 +154,39 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     const prefs = loadPlayerPrefs(profileId);
+    const subChoice = defaultSubtitleCode ?? prefs.subtitleCode;
     setSelectedAudioCode(audioTracks[0]?.code ?? 'en');
-    setSelectedSubtitleCode(resolvePreferredSubtitle(prefs.subtitleCode));
+    setSelectedSubtitleCode(resolvePreferredSubtitle(subChoice));
     setPlaybackRate(prefs.playbackRate);
     setVolume(prefs.volume);
     setMuted(prefs.muted);
     setCaptionStyle(prefs.captionStyle);
     setTrackMenuOpen(false);
     setChaptersMenuOpen(false);
+    setBookmarksMenuOpen(false);
+    setSleepMenuOpen(false);
+    setSleepPausedVisible(false);
     setUpNextCountdown(null);
-    setCurrentTime(episode ? (episode.progressSeconds ?? 0) : (item.progressSeconds || 0));
+    setBookmarkError('');
+    setCurrentTime(
+      typeof initialPositionSeconds === 'number' && Number.isFinite(initialPositionSeconds) && initialPositionSeconds >= 0
+        ? initialPositionSeconds
+        : episode
+          ? (episode.progressSeconds ?? 0)
+          : (item.progressSeconds || 0)
+    );
     setDuration(episode ? (episode.durationSeconds || 24) : (item.durationSeconds || 24));
-  }, [audioTracks, episode, item.durationSeconds, item.id, item.progressSeconds, profileId, resolvePreferredSubtitle]);
+  }, [
+    audioTracks,
+    defaultSubtitleCode,
+    episode,
+    initialPositionSeconds,
+    item.durationSeconds,
+    item.id,
+    item.progressSeconds,
+    profileId,
+    resolvePreferredSubtitle,
+  ]);
 
   // Fetch chapters for current film/episode
   useEffect(() => {
@@ -149,6 +203,26 @@ export function VideoPlayerModal({
       active = false;
     };
   }, [episode, item.id]);
+
+  // Fetch saved bookmarks for current film/episode
+  useEffect(() => {
+    let active = true;
+    setLoadingBookmarks(true);
+    const params = new URLSearchParams({ mediaId: item.id, episodeId: episode?.id ?? '' });
+    apiRequest<BookmarksResponse>(`/api/bookmarks?${params.toString()}`)
+      .then((res) => {
+        if (active) setBookmarks(res.bookmarks);
+      })
+      .catch(() => {
+        if (active) setBookmarks([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBookmarks(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [episode?.id, item.id]);
 
   // Obtain short-lived HMAC-signed stream ticket
   useEffect(() => {
@@ -303,40 +377,114 @@ export function VideoPlayerModal({
     onClose();
   }, [onClose, persistProgress, streamUrl]);
 
+  // Sleep timer countdown
+  useEffect(() => {
+    if (sleepTimerMode === 'off' || sleepTimerMode === 'end' || sleepRemainingSec === null) return;
+    if (sleepRemainingSec <= 0) {
+      const vid = videoRef.current;
+      if (vid && !vid.paused) vid.pause();
+      if (vid && streamUrl) void persistProgress(vid.currentTime);
+      setSleepTimerMode('off');
+      setSleepRemainingSec(null);
+      setSleepPausedVisible(true);
+      setControlsVisible(true);
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setSleepRemainingSec((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(id);
+  }, [persistProgress, sleepRemainingSec, sleepTimerMode, streamUrl]);
+
+  const handleSelectSleepMode = useCallback((mode: SleepTimerMode) => {
+    setSleepTimerMode(mode);
+    setSleepPausedVisible(false);
+    if (mode === 'off' || mode === 'end') {
+      setSleepRemainingSec(null);
+      return;
+    }
+    const opt = SLEEP_TIMER_OPTIONS.find((o) => o.id === mode);
+    setSleepRemainingSec(opt?.minutes ? opt.minutes * 60 : null);
+  }, []);
+
+  const handleAddBookmark = useCallback(
+    async (note: string): Promise<boolean> => {
+      setBookmarkError('');
+      setSavingBookmark(true);
+      const pos = Math.floor(videoRef.current?.currentTime ?? currentTime);
+      try {
+        const res = await apiRequest<{ bookmark: MediaBookmarkItem }>('/api/bookmarks', {
+          method: 'POST',
+          body: {
+            mediaId: item.id,
+            episodeId: episode?.id ?? null,
+            positionSec: pos,
+            note,
+          },
+        });
+        setBookmarks((prev) =>
+          [...prev, res.bookmark].sort((a, b) => a.positionSec - b.positionSec)
+        );
+        return true;
+      } catch (err) {
+        setBookmarkError(err instanceof ApiError ? err.message : 'Unable to save bookmark.');
+        return false;
+      } finally {
+        setSavingBookmark(false);
+      }
+    },
+    [currentTime, episode?.id, item.id]
+  );
+
+  const handleDeleteBookmark = useCallback(async (bookmarkId: string) => {
+    setBookmarkError('');
+    try {
+      await apiRequest(`/api/bookmarks/${encodeURIComponent(bookmarkId)}`, { method: 'DELETE' });
+      setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
+    } catch {
+      setBookmarkError('Unable to delete bookmark.');
+    }
+  }, []);
+
+  const anyMenuOpen = trackMenuOpen || chaptersMenuOpen || bookmarksMenuOpen || sleepMenuOpen || shortcutsOpen;
+
   const scheduleHideControls = useCallback(() => {
     setControlsVisible(true);
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused && !trackMenuOpen && !chaptersMenuOpen && !shortcutsOpen) {
+      if (videoRef.current && !videoRef.current.paused && !anyMenuOpen && !sleepPausedVisible) {
         setControlsVisible(false);
       }
     }, 2600);
-  }, [chaptersMenuOpen, shortcutsOpen, trackMenuOpen]);
+  }, [anyMenuOpen, sleepPausedVisible]);
 
   useEffect(() => {
-    if (trackMenuOpen || chaptersMenuOpen || shortcutsOpen) {
+    if (anyMenuOpen || sleepPausedVisible) {
       setControlsVisible(true);
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     }
-  }, [chaptersMenuOpen, shortcutsOpen, trackMenuOpen]);
+  }, [anyMenuOpen, sleepPausedVisible]);
 
   const togglePlay = useCallback(() => {
-    if (trackMenuOpen || chaptersMenuOpen || shortcutsOpen) {
+    if (anyMenuOpen) {
       setTrackMenuOpen(false);
       setChaptersMenuOpen(false);
+      setBookmarksMenuOpen(false);
+      setSleepMenuOpen(false);
       setShortcutsOpen(false);
       return;
     }
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
+      setSleepPausedVisible(false);
       void vid.play();
     } else {
       vid.pause();
       void persistProgress(vid.currentTime);
     }
     scheduleHideControls();
-  }, [chaptersMenuOpen, persistProgress, scheduleHideControls, shortcutsOpen, trackMenuOpen]);
+  }, [anyMenuOpen, persistProgress, scheduleHideControls]);
 
   const seekTo = useCallback(
     (target: number) => {
@@ -439,9 +587,26 @@ export function VideoPlayerModal({
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      if (isTyping) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          setBookmarksMenuOpen(false);
+          setTrackMenuOpen(false);
+          setChaptersMenuOpen(false);
+          setSleepMenuOpen(false);
+          setShortcutsOpen(false);
+        }
+        return;
+      }
+
       if (e.key === 'Escape') {
         e.preventDefault();
         if (shortcutsOpen) setShortcutsOpen(false);
+        else if (sleepMenuOpen) setSleepMenuOpen(false);
+        else if (bookmarksMenuOpen) setBookmarksMenuOpen(false);
         else if (chaptersMenuOpen) setChaptersMenuOpen(false);
         else if (trackMenuOpen) setTrackMenuOpen(false);
         else handleClose();
@@ -449,6 +614,8 @@ export function VideoPlayerModal({
         e.preventDefault();
         setTrackMenuOpen(false);
         setChaptersMenuOpen(false);
+        setBookmarksMenuOpen(false);
+        setSleepMenuOpen(false);
         setShortcutsOpen((prev) => !prev);
       } else if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -476,9 +643,18 @@ export function VideoPlayerModal({
           e.preventDefault();
           handleSkipMarker();
         }
+      } else if (e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        setTrackMenuOpen(false);
+        setChaptersMenuOpen(false);
+        setSleepMenuOpen(false);
+        setShortcutsOpen(false);
+        setBookmarksMenuOpen((prev) => !prev);
       } else if (e.key.toLowerCase() === 'l') {
         e.preventDefault();
         setTrackMenuOpen(false);
+        setBookmarksMenuOpen(false);
+        setSleepMenuOpen(false);
         setShortcutsOpen(false);
         setChaptersMenuOpen((prev) => !prev);
       } else if (e.key.toLowerCase() === 'p') {
@@ -498,6 +674,8 @@ export function VideoPlayerModal({
         e.preventDefault();
         setShortcutsOpen(false);
         setChaptersMenuOpen(false);
+        setBookmarksMenuOpen(false);
+        setSleepMenuOpen(false);
         setTrackMenuOpen((prev) => !prev);
       }
     }
@@ -505,6 +683,7 @@ export function VideoPlayerModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     adjustVolume,
+    bookmarksMenuOpen,
     chaptersMenuOpen,
     handleClose,
     handleSkipMarker,
@@ -512,6 +691,7 @@ export function VideoPlayerModal({
     shortcutsOpen,
     showSkipIntro,
     showSkipRecap,
+    sleepMenuOpen,
     stepPlaybackRate,
     toggleFullscreen,
     togglePip,
@@ -651,7 +831,13 @@ export function VideoPlayerModal({
               setPlaying(false);
               setControlsVisible(true);
               void persistProgress(duration);
-              if (upNextTarget) setUpNextCountdown(10);
+              if (sleepTimerMode === 'end') {
+                setSleepTimerMode('off');
+                setSleepRemainingSec(null);
+                setSleepPausedVisible(true);
+                return;
+              }
+              if (autoPlayNext && upNextTarget) setUpNextCountdown(10);
             }}
             onError={() => setStreamError('Stream license expired or unauthorized for this profile.')}
           />
@@ -724,6 +910,16 @@ export function VideoPlayerModal({
           }}
           onCancel={() => setUpNextCountdown(null)}
         />
+
+        <SleepTimerPausedOverlay
+          visible={sleepPausedVisible}
+          onResume={() => {
+            setSleepPausedVisible(false);
+            const vid = videoRef.current;
+            if (vid) void vid.play();
+          }}
+          onClose={handleClose}
+        />
       </div>
 
       <PlayerControlsBar
@@ -738,8 +934,13 @@ export function VideoPlayerModal({
         isPip={isPip}
         pipSupported={pipSupported}
         chapters={chapters}
+        bookmarks={bookmarks}
         activeChapter={activeChapter}
         chaptersMenuOpen={chaptersMenuOpen}
+        bookmarksMenuOpen={bookmarksMenuOpen}
+        sleepMenuOpen={sleepMenuOpen}
+        sleepTimerMode={sleepTimerMode}
+        sleepRemainingSec={sleepRemainingSec}
         trackMenuOpen={trackMenuOpen}
         selectedSubtitleCode={selectedSubtitleCode}
         subtitleSummaryLabel={subtitleSummaryLabel}
@@ -755,6 +956,25 @@ export function VideoPlayerModal({
               }}
               onClose={() => setChaptersMenuOpen(false)}
             />
+            <PlayerBookmarksMenu
+              open={bookmarksMenuOpen}
+              currentTime={currentTime}
+              bookmarks={bookmarks}
+              loading={loadingBookmarks}
+              saving={savingBookmark}
+              error={bookmarkError}
+              onAddBookmark={handleAddBookmark}
+              onJumpTo={seekTo}
+              onDeleteBookmark={(id) => void handleDeleteBookmark(id)}
+              onClose={() => setBookmarksMenuOpen(false)}
+            />
+            <SleepTimerMenu
+              open={sleepMenuOpen}
+              mode={sleepTimerMode}
+              remainingSeconds={sleepRemainingSec}
+              onSelectMode={handleSelectSleepMode}
+              onClose={() => setSleepMenuOpen(false)}
+            />
             <AudioSubtitlesMenu
               open={trackMenuOpen}
               audioTracks={audioTracks}
@@ -762,6 +982,15 @@ export function VideoPlayerModal({
               activeAudioCode={activeAudioTrack?.code ?? 'en'}
               selectedSubtitleCode={selectedSubtitleCode}
               captionStyle={captionStyle}
+              autoPlayNext={autoPlayNext}
+              onToggleAutoPlayNext={() => {
+                setAutoPlayNext((prev) => {
+                  const next = !prev;
+                  saveAutoPlayNext(next);
+                  return next;
+                });
+                scheduleHideControls();
+              }}
               onSelectAudio={(code) => {
                 setSelectedAudioCode(code);
                 scheduleHideControls();
@@ -797,12 +1026,32 @@ export function VideoPlayerModal({
         onToggleChaptersMenu={() => {
           setShortcutsOpen(false);
           setTrackMenuOpen(false);
+          setBookmarksMenuOpen(false);
+          setSleepMenuOpen(false);
           setChaptersMenuOpen((prev) => !prev);
+          scheduleHideControls();
+        }}
+        onToggleBookmarksMenu={() => {
+          setShortcutsOpen(false);
+          setTrackMenuOpen(false);
+          setChaptersMenuOpen(false);
+          setSleepMenuOpen(false);
+          setBookmarksMenuOpen((prev) => !prev);
+          scheduleHideControls();
+        }}
+        onToggleSleepMenu={() => {
+          setShortcutsOpen(false);
+          setTrackMenuOpen(false);
+          setChaptersMenuOpen(false);
+          setBookmarksMenuOpen(false);
+          setSleepMenuOpen((prev) => !prev);
           scheduleHideControls();
         }}
         onToggleTrackMenu={() => {
           setShortcutsOpen(false);
           setChaptersMenuOpen(false);
+          setBookmarksMenuOpen(false);
+          setSleepMenuOpen(false);
           setTrackMenuOpen((prev) => !prev);
           scheduleHideControls();
         }}

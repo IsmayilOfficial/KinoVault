@@ -186,12 +186,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
         $flashError = $res['error'] ?? 'Profile lock error';
     } elseif ($action === 'update_profile' && $userId && $profileId) {
+        $hasSubPref = array_key_exists('default_subtitle_code', $_POST);
         $res = ProfileController::updateBasicInfo(
             $userId,
             $profileId,
             (string)($_POST['name'] ?? ''),
             (string)($_POST['avatar_key'] ?? 'crimson'),
-            $_POST['display_name'] ?? null
+            $_POST['display_name'] ?? null,
+            $hasSubPref ? (string)$_POST['default_subtitle_code'] : null,
+            $hasSubPref
         );
         $flashSuccess = $res['ok'] ? 'Profile updated.' : '';
         $flashError = $res['error'] ?? '';
@@ -533,6 +536,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? '';
+    } elseif ($action === 'create_bookmark' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $epRaw = isset($_POST['episode_id']) && trim((string)$_POST['episode_id']) !== '' ? trim((string)$_POST['episode_id']) : null;
+        $res = CatalogController::createBookmark(
+            $userId,
+            $active,
+            trim((string)($_POST['media_id'] ?? '')),
+            $epRaw,
+            (int)($_POST['position_sec'] ?? 0),
+            (string)($_POST['note'] ?? '')
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'delete_bookmark' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::deleteBookmark($userId, $active, trim((string)($_POST['bookmark_id'] ?? '')));
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'clear_history' && $userId && $profileId) {
+        ProfileController::clearWatchHistory($profileId, null);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['ok' => true]);
+            exit;
+        }
+        $flashSuccess = 'Watch history cleared.';
     }
 }
 
@@ -845,6 +892,19 @@ if ($action === 'notifications' && $_SERVER['REQUEST_METHOD'] === 'GET' && $want
         exit;
     }
     echo json_encode(CatalogController::listNotifications($userId, $activeProfile));
+    exit;
+}
+
+if ($action === 'bookmarks' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $bmMediaId = isset($_GET['media_id']) && trim((string)$_GET['media_id']) !== '' ? trim((string)$_GET['media_id']) : null;
+    $bmEpisodeId = array_key_exists('episode_id', $_GET) ? trim((string)$_GET['episode_id']) : null;
+    echo json_encode(['bookmarks' => CatalogController::listBookmarks($userId, $activeProfile, $bmMediaId, $bmEpisodeId)]);
     exit;
 }
 

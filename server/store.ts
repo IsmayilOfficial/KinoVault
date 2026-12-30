@@ -28,6 +28,7 @@ export interface ProfileRecord {
   failedPinAttempts: number;
   pinLockedUntil: number;
   isPrimary: boolean;
+  defaultSubtitleCode?: string | null;
   createdAt: number;
 }
 
@@ -259,6 +260,17 @@ export interface ChapterOverrideRecord {
   startSec: number;
 }
 
+export interface MediaBookmarkRecord {
+  id: string;
+  accountId: string;
+  profileId: string;
+  mediaId: string;
+  episodeId: string | null;
+  positionSec: number;
+  note: string;
+  createdAt: number;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -271,6 +283,7 @@ export interface StoreSchema {
   favorites: FavoriteRecord[];
   progress: ProgressRecord[];
   watchHistory: WatchHistoryRecord[];
+  bookmarks: MediaBookmarkRecord[];
   auditLogs: SecurityAuditRecord[];
   libraryActivity: MediaActivityRecord[];
   customMedia: CustomMediaRecord[];
@@ -297,6 +310,7 @@ const EMPTY_STORE: StoreSchema = {
   favorites: [],
   progress: [],
   watchHistory: [],
+  bookmarks: [],
   auditLogs: [],
   libraryActivity: [],
   customMedia: [],
@@ -338,6 +352,7 @@ export function loadStore(): StoreSchema {
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
       progress: Array.isArray(parsed.progress) ? parsed.progress : [],
       watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],
+      bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       libraryActivity: Array.isArray(parsed.libraryActivity) ? parsed.libraryActivity : [],
       customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],

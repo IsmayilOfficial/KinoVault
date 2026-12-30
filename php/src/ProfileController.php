@@ -11,7 +11,7 @@ final class ProfileController
     {
         $pdo = Database::connection();
         $stmt = $pdo->prepare(
-            'SELECT id, user_id, name, avatar_key, is_kids, max_rating, (pin_hash IS NOT NULL) AS has_pin, is_primary
+            'SELECT id, user_id, name, avatar_key, is_kids, max_rating, (pin_hash IS NOT NULL) AS has_pin, is_primary, default_subtitle_code
              FROM user_profiles
              WHERE id = :pid AND user_id = :uid
              LIMIT 1'
@@ -67,8 +67,15 @@ final class ProfileController
         return ['ok' => true, 'status' => 200];
     }
 
-    public static function updateBasicInfo(string $userId, string $profileId, string $name, string $avatarKey, ?string $displayName = null): array
-    {
+    public static function updateBasicInfo(
+        string $userId,
+        string $profileId,
+        string $name,
+        string $avatarKey,
+        ?string $displayName = null,
+        ?string $defaultSubtitleCode = null,
+        bool $updateSubtitlePref = false
+    ): array {
         $cleanName = trim(strip_tags($name));
         if (mb_strlen($cleanName) < 1 || mb_strlen($cleanName) > 24) {
             return ['ok' => false, 'status' => 400, 'error' => 'Profile name must be 1–24 characters.'];
@@ -83,14 +90,37 @@ final class ProfileController
             return ['ok' => false, 'status' => 404, 'error' => 'Profile not found.'];
         }
 
-        $pdo->prepare(
-            'UPDATE user_profiles SET name = :name, avatar_key = :avatar WHERE id = :pid AND user_id = :uid'
-        )->execute([
-            ':name' => $cleanName,
-            ':avatar' => $avatarKey,
-            ':pid' => $profileId,
-            ':uid' => $userId,
-        ]);
+        if ($updateSubtitlePref) {
+            $subVal = null;
+            if ($defaultSubtitleCode !== null && trim($defaultSubtitleCode) !== '') {
+                $candidate = strtolower(trim($defaultSubtitleCode));
+                if ($candidate === 'off') {
+                    $subVal = 'off';
+                } elseif (preg_match('/^[a-z]{2,3}(-[a-z]{2})?$/', $candidate)) {
+                    $subVal = $candidate;
+                } else {
+                    return ['ok' => false, 'status' => 400, 'error' => 'Invalid subtitle language code.'];
+                }
+            }
+            $pdo->prepare(
+                'UPDATE user_profiles SET name = :name, avatar_key = :avatar, default_subtitle_code = :sub WHERE id = :pid AND user_id = :uid'
+            )->execute([
+                ':name' => $cleanName,
+                ':avatar' => $avatarKey,
+                ':sub' => $subVal,
+                ':pid' => $profileId,
+                ':uid' => $userId,
+            ]);
+        } else {
+            $pdo->prepare(
+                'UPDATE user_profiles SET name = :name, avatar_key = :avatar WHERE id = :pid AND user_id = :uid'
+            )->execute([
+                ':name' => $cleanName,
+                ':avatar' => $avatarKey,
+                ':pid' => $profileId,
+                ':uid' => $userId,
+            ]);
+        }
 
         if ($displayName !== null && (int)$profile['is_primary'] === 1) {
             $cleanHousehold = trim(strip_tags($displayName));

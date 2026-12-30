@@ -73,6 +73,7 @@ export default function App() {
   const [playingItem, setPlayingItem] = useState<MediaItem | null>(null);
   const [playingEpisode, setPlayingEpisode] = useState<EpisodeItem | null>(null);
   const [playingEpisodes, setPlayingEpisodes] = useState<EpisodeItem[]>([]);
+  const [playingInitialPos, setPlayingInitialPos] = useState<number | null>(null);
   const [supportModalState, setSupportModalState] = useState<{
     open: boolean;
     preselectedMedia: MediaItem | null;
@@ -542,6 +543,7 @@ export default function App() {
     setPlayingItem(null);
     setPlayingEpisode(null);
     setPlayingEpisodes([]);
+    setPlayingInitialPos(null);
     setDetailItem(null);
     setSupportModalState({ open: false, preselectedMedia: null });
     setNotificationsOpen(false);
@@ -681,9 +683,19 @@ export default function App() {
   }
 
   const handlePlayMedia = useCallback(
-    (item: MediaItem, episode?: EpisodeItem | null, allEpisodes?: EpisodeItem[]) => {
+    (
+      item: MediaItem,
+      episode?: EpisodeItem | null,
+      allEpisodes?: EpisodeItem[],
+      initialPositionSeconds?: number | null
+    ) => {
       setPlayingItem(item);
       setPlayingEpisode(episode ?? null);
+      setPlayingInitialPos(
+        typeof initialPositionSeconds === 'number' && Number.isFinite(initialPositionSeconds)
+          ? initialPositionSeconds
+          : null
+      );
       if (allEpisodes && allEpisodes.length > 0) {
         setPlayingEpisodes(allEpisodes);
       } else {
@@ -1077,6 +1089,10 @@ export default function App() {
               setProfiles((prev) => prev.map((p) => (p.id === updatedProfile.id ? updatedProfile : p)));
             }}
             onPlayMedia={handlePlayMedia}
+            onHistoryCleared={() => {
+              setCatalog((prev) => prev.map((m) => ({ ...m, progressSeconds: 0 })));
+              setBrowseItems((prev) => prev.map((m) => ({ ...m, progressSeconds: 0 })));
+            }}
             onBrowse={() => setSection('browse')}
           />
         ) : section === 'browse' ? (
@@ -1362,10 +1378,13 @@ export default function App() {
           nextEpisode={nextEpisode}
           nextItem={nextUpItem}
           profileId={activeProfile.id}
+          defaultSubtitleCode={activeProfile.defaultSubtitleCode ?? null}
+          initialPositionSeconds={playingInitialPos}
           onClose={() => {
             setPlayingItem(null);
             setPlayingEpisode(null);
             setPlayingEpisodes([]);
+            setPlayingInitialPos(null);
           }}
           onProgressUpdated={handleProgressUpdated}
           onPlayNext={(next) => handlePlayMedia(next)}
@@ -1374,6 +1393,7 @@ export default function App() {
             setPlayingItem(null);
             setPlayingEpisode(null);
             setPlayingEpisodes([]);
+            setPlayingInitialPos(null);
             setSupportModalState({ open: true, preselectedMedia: item });
           }}
         />

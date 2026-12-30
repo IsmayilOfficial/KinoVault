@@ -21,6 +21,7 @@ CREATE TABLE user_profiles (
     failed_pin_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
     pin_locked_until DATETIME NULL,
     is_primary TINYINT(1) NOT NULL DEFAULT 0,
+    default_subtitle_code VARCHAR(16) NULL,
     notifications_read_at DATETIME NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_profiles_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -298,4 +299,20 @@ CREATE TABLE collection_items (
     CONSTRAINT fk_ci_collection FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
     CONSTRAINT fk_ci_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
     INDEX idx_ci_col_order (collection_id, sort_order, added_at)
+) ENGINE=InnoDB;
+
+CREATE TABLE media_bookmarks (
+    id CHAR(36) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    profile_id CHAR(36) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    episode_id VARCHAR(64) NULL,
+    position_sec INT UNSIGNED NOT NULL DEFAULT 0,
+    note VARCHAR(180) NOT NULL DEFAULT '',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_bm_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_bm_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_bm_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_bm_profile_time (profile_id, created_at DESC),
+    INDEX idx_bm_profile_media (profile_id, media_id, position_sec)
 ) ENGINE=InnoDB;
