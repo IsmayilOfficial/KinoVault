@@ -777,3 +777,61 @@ export function scoreAndFilterCatalog(
     })
     .map((entry) => entry.item);
 }
+
+export interface CatalogChapter {
+  id: string;
+  title: string;
+  startSec: number;
+  description?: string;
+}
+
+export const MEDIA_CHAPTERS: Record<string, CatalogChapter[]> = {
+  'meridian-nine': [
+    { id: 'm9-1', title: 'Orbital Watch', startSec: 0, description: 'Routine telemetry shift above the Pacific.' },
+    { id: 'm9-2', title: 'The Gravity Anomaly', startSec: 5, description: 'Sensors detect an unscheduled pulse.' },
+    { id: 'm9-3', title: 'Signal Decode', startSec: 11, description: 'Mara isolates the repeating frequency.' },
+    { id: 'm9-4', title: 'Power Window', startSec: 18, description: 'Final transmission before eclipse.' },
+  ],
+  'velvet-alibi': [
+    { id: 'va-1', title: 'Harbor Prologue', startSec: 0, description: 'Rain-soaked docks at midnight.' },
+    { id: 'va-2', title: 'The Missing Ledger', startSec: 6, description: 'A coded notebook surfaces.' },
+    { id: 'va-3', title: 'Alibi Unravels', startSec: 13, description: 'Witness accounts contradict the timeline.' },
+    { id: 'va-4', title: 'Closing Gambit', startSec: 19, description: 'Showdown beneath the pier lights.' },
+  ],
+  'svalbard-echoes': [
+    { id: 'se-1', title: 'Polar Dusk', startSec: 0, description: 'Arrival at the arctic seed vault.' },
+    { id: 'se-2', title: 'Sub-Zero Trace', startSec: 6, description: 'Ice cores reveal a buried signal.' },
+    { id: 'se-3', title: 'Whiteout', startSec: 14, description: 'Storm knocks out the outer relay.' },
+    { id: 'se-4', title: 'First Dawn', startSec: 20, description: 'Broadcast reaches the mainland.' },
+  ],
+  'kepler-signal': [
+    { id: 'ks-1', title: 'Deep Array', startSec: 0, description: 'Night calibration in the Atacama desert.' },
+    { id: 'ks-2', title: 'Echo Confirmed', startSec: 6, description: 'Three observatories lock the bearing.' },
+    { id: 'ks-3', title: 'Silent Protocol', startSec: 13, description: 'Debate over how to answer.' },
+    { id: 'ks-4', title: 'Horizon Vector', startSec: 19, description: 'The return ping arrives.' },
+  ],
+  'clockwork-harbor': [
+    { id: 'ch-1', title: 'Morning Tide', startSec: 0, description: 'The brass port wakes up.' },
+    { id: 'ch-2', title: 'Lantern Map', startSec: 6, description: 'Discovering the sunken compass.' },
+    { id: 'ch-3', title: 'Submarine Launch', startSec: 13, description: 'Diving beneath the lighthouse reef.' },
+    { id: 'ch-4', title: 'Harbor Homecoming', startSec: 19, description: 'The beacon shines again.' },
+  ],
+};
+
+export function getChaptersForMedia(mediaId: string, durationSeconds: number): CatalogChapter[] {
+  const safeDuration = Math.max(12, Math.round(durationSeconds || 24));
+  const seeded = MEDIA_CHAPTERS[mediaId];
+  if (seeded && seeded.length > 0) {
+    return seeded.map((ch) => ({
+      ...ch,
+      startSec: Math.min(safeDuration - 1, Math.max(0, ch.startSec)),
+    }));
+  }
+  const quarter = Math.floor(safeDuration / 4);
+  return [
+    { id: `${mediaId}-ch-1`, title: 'Opening Scene', startSec: 0 },
+    { id: `${mediaId}-ch-2`, title: 'Act I · Inciting Moment', startSec: Math.max(1, quarter) },
+    { id: `${mediaId}-ch-3`, title: 'Act II · Turning Point', startSec: Math.max(2, quarter * 2) },
+    { id: `${mediaId}-ch-4`, title: 'Finale & Resolution', startSec: Math.max(3, quarter * 3) },
+  ];
+}

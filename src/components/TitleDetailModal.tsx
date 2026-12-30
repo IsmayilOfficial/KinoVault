@@ -34,6 +34,7 @@ interface TitleDetailModalProps {
   onClose: () => void;
   onPlay: (item: MediaItem, episode?: EpisodeItem | null, allEpisodes?: EpisodeItem[]) => void;
   onToggleWatchlist: (item: MediaItem) => void;
+  onToggleReminder?: (item: MediaItem) => void;
   onReportIssue?: (item: MediaItem) => void;
   onSelectRelated?: (item: MediaItem) => void;
   onRatingUpdated?: (mediaId: string, averageRating: number | null, ratingCount: number) => void;
@@ -45,6 +46,7 @@ export function TitleDetailModal({
   onClose,
   onPlay,
   onToggleWatchlist,
+  onToggleReminder,
   onReportIssue,
   onSelectRelated,
   onRatingUpdated,
@@ -310,6 +312,31 @@ export function TitleDetailModal({
                 </button>
               )}
 
+              {item.isUpcoming && onToggleReminder && (
+                <button
+                  type="button"
+                  onClick={() => onToggleReminder(item)}
+                  aria-pressed={Boolean(item.reminderSet)}
+                  className={`px-4 py-2.5 border text-sm font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                    item.reminderSet
+                      ? 'bg-[#E50914] hover:bg-[#C80812] border-[#E50914] text-white'
+                      : 'bg-[#1D2029] hover:bg-[#262A36] border-white/15 text-white'
+                  }`}
+                >
+                  {item.reminderSet ? (
+                    <>
+                      <Check className="w-4 h-4" />
+                      Reminder Set
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4" />
+                      Remind Me
+                    </>
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => onToggleWatchlist(item)}
@@ -318,12 +345,12 @@ export function TitleDetailModal({
                 {item.inWatchlist ? (
                   <>
                     <Check className="w-4 h-4 text-[#E50914]" />
-                    {item.isUpcoming ? 'Reminder Set' : 'In My List'}
+                    In My List
                   </>
                 ) : (
                   <>
-                    {item.isUpcoming ? <Bell className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                    {item.isUpcoming ? 'Remind Me' : 'Add to My List'}
+                    <Plus className="w-4 h-4" />
+                    Add to My List
                   </>
                 )}
               </button>

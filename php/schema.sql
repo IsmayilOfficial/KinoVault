@@ -247,3 +247,24 @@ CREATE TABLE episode_progress (
     CONSTRAINT fk_ep_prog_episode FOREIGN KEY (episode_id) REFERENCES media_episodes(id) ON DELETE CASCADE,
     INDEX idx_ep_prog_media (profile_id, media_id)
 ) ENGINE=InnoDB;
+
+CREATE TABLE release_reminders (
+    profile_id CHAR(36) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (profile_id, media_id),
+    CONSTRAINT fk_rem_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rem_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_rem_profile_time (profile_id, created_at DESC)
+) ENGINE=InnoDB;
+
+CREATE TABLE media_chapters (
+    id VARCHAR(64) PRIMARY KEY,
+    media_id VARCHAR(64) NOT NULL,
+    episode_id VARCHAR(64) NULL,
+    title VARCHAR(120) NOT NULL,
+    description VARCHAR(255) NULL,
+    start_sec INT UNSIGNED NOT NULL DEFAULT 0,
+    CONSTRAINT fk_ch_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_ch_media_order (media_id, episode_id, start_sec)
+) ENGINE=InnoDB;

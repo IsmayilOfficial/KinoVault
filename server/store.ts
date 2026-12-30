@@ -60,6 +60,12 @@ export interface WatchlistRecord {
   addedAt: number;
 }
 
+export interface ReminderRecord {
+  profileId: string;
+  mediaId: string;
+  createdAt: number;
+}
+
 export interface FavoriteRecord {
   profileId: string;
   mediaId: string;
@@ -223,6 +229,7 @@ export interface StoreSchema {
   sessions: SessionRecord[];
   passwordResets: PasswordResetRecord[];
   watchlist: WatchlistRecord[];
+  reminders: ReminderRecord[];
   favorites: FavoriteRecord[];
   progress: ProgressRecord[];
   watchHistory: WatchHistoryRecord[];
@@ -244,6 +251,7 @@ const EMPTY_STORE: StoreSchema = {
   sessions: [],
   passwordResets: [],
   watchlist: [],
+  reminders: [],
   favorites: [],
   progress: [],
   watchHistory: [],
@@ -277,6 +285,7 @@ export function loadStore(): StoreSchema {
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
+      reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
       progress: Array.isArray(parsed.progress) ? parsed.progress : [],
       watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],

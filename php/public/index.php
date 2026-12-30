@@ -390,6 +390,25 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to delete episode.';
+    } elseif ($action === 'toggle_reminder' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::toggleReminder($active, $mediaId);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=detail&id=' . urlencode($mediaId));
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to update release reminder.';
     }
 }
 
@@ -622,6 +641,72 @@ if ($action === 'admin_analytics' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wa
     $res = CatalogController::getAdminAnalytics($userId, $activeProfile);
     http_response_code((int)$res['status']);
     echo json_encode($res);
+    exit;
+}
+
+if ($action === 'chapters' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $mediaId = trim((string)($_GET['id'] ?? ''));
+    $episodeId = isset($_GET['episode_id']) && trim((string)$_GET['episode_id']) !== ''
+        ? trim((string)$_GET['episode_id'])
+        : null;
+    $res = CatalogController::getChaptersForMedia($activeProfile, $mediaId, $episodeId);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
+if ($action === 'recommendations' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $res = CatalogController::getRecommendations($userId, $activeProfile);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
+if ($action === 'reminders' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    echo json_encode(['media_ids' => CatalogController::listReminders($activeProfile)]);
+    exit;
+}
+
+if ($action === 'admin_export' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        exit('Active profile required.');
+    }
+    $res = CatalogController::exportAdminDataset(
+        $userId,
+        $activeProfile,
+        (string)($_GET['dataset'] ?? 'catalog'),
+        (string)($_GET['format'] ?? 'csv')
+    );
+    if (!$res['ok']) {
+        http_response_code((int)$res['status']);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['error' => $res['error'] ?? 'Export failed.']);
+        exit;
+    }
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: no-store');
+    header('Content-Type: ' . $res['content_type']);
+    header('Content-Disposition: attachment; filename="' . $res['filename'] . '"');
+    echo $res['body'];
     exit;
 }
 

@@ -100,3 +100,38 @@ export async function apiUploadBinary<T>(url: string, file: File): Promise<T> {
 
   return parsed as T;
 }
+
+export async function apiDownloadFile(url: string, fallbackFilename: string): Promise<void> {
+  const headers: Record<string, string> = {};
+  if (inMemorySessionToken) {
+    headers['Authorization'] = `Bearer ${inMemorySessionToken}`;
+  }
+  const response = await fetch(url, {
+    method: 'GET',
+    credentials: 'include',
+    headers,
+  });
+  if (!response.ok) {
+    let message = `Export failed (${response.status})`;
+    try {
+      const parsed = (await response.json()) as { error?: string };
+      if (parsed.error) message = parsed.error;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new ApiError(message, response.status);
+  }
+  const disposition = response.headers.get('Content-Disposition') ?? '';
+  const match = disposition.match(/filename="([^"]+)"/i);
+  const safeName = (match?.[1] || fallbackFilename).replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  const blob = await response.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = safeName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}

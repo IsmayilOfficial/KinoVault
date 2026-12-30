@@ -11,6 +11,7 @@ import {
   CURATED_BACKDROPS,
   getAnyMediaById,
   getBuiltInEpisodesForMedia,
+  getChaptersForMedia,
   getMediaById,
   isRatingAllowed,
   MATURITY_LEVELS,
@@ -1162,6 +1163,9 @@ async function startServer(): Promise<void> {
     const favoriteIds = new Set(
       store.favorites.filter((f) => f.profileId === profile.id).map((f) => f.mediaId)
     );
+    const reminderIds = new Set(
+      store.reminders.filter((r) => r.profileId === profile.id).map((r) => r.mediaId)
+    );
 
     const combinedUpcoming = getAccountUpcoming(req.auth!.account.id, store);
     const allowedUpcoming = combinedUpcoming.filter((item) =>
@@ -1197,6 +1201,7 @@ async function startServer(): Promise<void> {
         popularityScore: item.popularityScore ?? 0,
         inWatchlist: watchlistIds.has(item.id),
         isFavorite: favoriteIds.has(item.id),
+        reminderSet: reminderIds.has(item.id),
         progressSeconds: 0,
         lastWatchedAt: 0,
         isUpcoming: true,
@@ -1211,6 +1216,156 @@ async function startServer(): Promise<void> {
     res.json({
       items,
       totalAllowedCount: allowedUpcoming.length,
+    });
+  });
+
+  // Personalized "Because you watched..." recommendations scoped by active profile maturity
+  app.get('/api/catalog/recommendations', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const allowed = getAccountCatalog(account.id, store).filter((item) =>
+      isRatingAllowed(item.maturityRating, profile!.maxRating)
+    );
+    if (allowed.length === 0) {
+      res.json({ basisTitle: null, reason: 'Explore popular picks in your vault', items: [] });
+      return;
+    }
+
+    const byId = new Map(allowed.map((item) => [item.id, item]));
+    const profileHistory = store.watchHistory
+      .filter((h) => h.profileId === profile!.id && byId.has(h.mediaId))
+      .sort((a, b) => b.watchedAt - a.watchedAt);
+    const profileFavorites = store.favorites
+      .filter((f) => f.profileId === profile!.id && byId.has(f.mediaId))
+      .sort((a, b) => b.favoritedAt - a.favoritedAt);
+    const topRatings = store.ratings
+      .filter((r) => r.profileId === profile!.id && r.rating >= 4 && byId.has(r.mediaId))
+      .sort((a, b) => b.rating - a.rating || b.updatedAt - a.updatedAt);
+
+    let basisItem: MediaItem | null = null;
+    let reason = 'Curated from popular titles in your vault';
+    if (profileHistory.length > 0) {
+      basisItem = byId.get(profileHistory[0].mediaId) ?? null;
+      if (basisItem) reason = `Because you watched ${basisItem.title}`;
+    } else if (profileFavorites.length > 0) {
+      basisItem = byId.get(profileFavorites[0].mediaId) ?? null;
+      if (basisItem) reason = `Because you favorited ${basisItem.title}`;
+    } else if (topRatings.length > 0) {
+      basisItem = byId.get(topRatings[0].mediaId) ?? null;
+      if (basisItem) reason = `Because you rated ${basisItem.title} highly`;
+    }
+
+    const watchedIds = new Set(profileHistory.map((h) => h.mediaId));
+    const watchlistIds = new Set(
+      store.watchlist.filter((w) => w.profileId === profile!.id).map((w) => w.mediaId)
+    );
+    const favoriteIds = new Set(
+      store.favorites.filter((f) => f.profileId === profile!.id).map((f) => f.mediaId)
+    );
+    const progressByMedia = new Map(
+      store.progress
+        .filter((p) => p.profileId === profile!.id && !p.episodeId)
+        .map((p) => [p.mediaId, p])
+    );
+
+    const basisGenres = new Set(basisItem?.genres ?? []);
+    const scored = allowed
+      .filter((item) => !basisItem || item.id !== basisItem.id)
+      .map((item) => {
+        const sharedGenres = basisItem
+          ? item.genres.filter((g) => basisGenres.has(g)).length
+          : 0;
+        const sameDirector = basisItem && item.director === basisItem.director ? 3 : 0;
+        const sameType = basisItem && item.mediaType === basisItem.mediaType ? 1 : 0;
+        const unwatchedBoost = watchedIds.has(item.id) ? -2 : 2;
+        const popBoost = (item.popularityScore ?? 0) / 100;
+        const score = sharedGenres * 4 + sameDirector + sameType + unwatchedBoost + popBoost;
+        return { item, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6);
+
+    const items = scored.map(({ item }) => {
+      const prog = progressByMedia.get(item.id);
+      const ratingStats = summarizeRatingsForMedia(store, account.id, item.id, profile!.id);
+      return {
+        id: item.id,
+        mediaType: item.mediaType,
+        seasonsLabel: item.seasonsLabel ?? null,
+        title: item.title,
+        tagline: item.tagline,
+        synopsis: item.synopsis,
+        explanation: item.explanation ?? '',
+        director: item.director,
+        cast: item.cast,
+        year: item.year,
+        country: item.country,
+        durationLabel: item.durationLabel,
+        durationSeconds: item.durationSeconds,
+        maturityRating: item.maturityRating,
+        genres: item.genres,
+        quality: item.quality,
+        audio: item.audio,
+        audioTracks: resolveAudioTracks(item),
+        subtitleTracks: resolveSubtitleTracks(item),
+        backdropUrl: item.backdropUrl,
+        featured: item.featured,
+        trendingRank: item.trendingRank ?? null,
+        viewCount: item.viewCount ?? 0,
+        popularityScore: item.popularityScore ?? 0,
+        inWatchlist: watchlistIds.has(item.id),
+        isFavorite: favoriteIds.has(item.id),
+        progressSeconds: prog?.positionSeconds ?? 0,
+        lastWatchedAt: prog?.updatedAt ?? 0,
+        isUpcoming: false,
+        releaseStatus: item.releaseStatus ?? null,
+        isCustom: Boolean(item.isCustom),
+        averageRating: ratingStats.averageRating,
+        ratingCount: ratingStats.ratingCount,
+      };
+    });
+
+    res.json({
+      basisTitle: basisItem?.title ?? null,
+      reason,
+      items,
+    });
+  });
+
+  // Chapters for playback timeline scrubbing and chapter picker drawer
+  app.get('/api/media/:mediaId/chapters', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
+      res.status(403).json({ error: 'Title restricted for this profile.' });
+      return;
+    }
+
+    const episodeId = typeof req.query.episodeId === 'string' && req.query.episodeId.trim()
+      ? req.query.episodeId.trim()
+      : null;
+    let durationSec = media.durationSeconds || 24;
+    let chapterKey = media.id;
+
+    if (episodeId) {
+      const episodes = getAccountEpisodes(account.id, media.id, store);
+      const matched = episodes.find((ep) => ep.id === episodeId);
+      if (matched) {
+        durationSec = matched.durationSeconds || durationSec;
+        chapterKey = matched.id;
+      }
+    }
+
+    const chapters = getChaptersForMedia(chapterKey, durationSec);
+    res.json({
+      mediaId: media.id,
+      episodeId,
+      chapters,
     });
   });
 
@@ -2108,6 +2263,42 @@ async function startServer(): Promise<void> {
     }
     saveStore(store);
     res.json({ mediaId: media.id, inWatchlist });
+  });
+
+  app.get('/api/reminders', requireActiveProfile, (req: Request, res: Response) => {
+    const profile = req.auth!.activeProfile!;
+    const store = loadStore();
+    const mediaIds = store.reminders
+      .filter((r) => r.profileId === profile.id)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((r) => r.mediaId);
+    res.json({ mediaIds });
+  });
+
+  app.post('/api/reminders/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
+      res.status(403).json({ error: 'Title restricted for this profile.' });
+      return;
+    }
+
+    const existingIdx = store.reminders.findIndex((r) => r.profileId === profile!.id && r.mediaId === media.id);
+    let reminderSet = false;
+    if (existingIdx >= 0) {
+      store.reminders.splice(existingIdx, 1);
+      reminderSet = false;
+    } else {
+      store.reminders.push({ profileId: profile!.id, mediaId: media.id, createdAt: Date.now() });
+      reminderSet = true;
+    }
+    saveStore(store);
+    res.json({ mediaId: media.id, reminderSet });
   });
 
   app.post('/api/favorites/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
@@ -3153,6 +3344,153 @@ async function startServer(): Promise<void> {
       topRated,
       genreBreakdown,
     });
+  });
+
+  // Admin Bulk Export (Catalog, Analytics, Activity Audit Log) in CSV or JSON with formula-injection neutralization
+  app.get('/api/admin/export', requireAdmin, (req: Request, res: Response) => {
+    const { account } = req.auth!;
+    const rawDataset = typeof req.query.dataset === 'string' ? req.query.dataset.trim().toLowerCase() : 'catalog';
+    const rawFormat = typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'csv';
+
+    if (!['catalog', 'analytics', 'activity'].includes(rawDataset)) {
+      res.status(400).json({ error: 'Invalid export dataset.' });
+      return;
+    }
+    if (!['csv', 'json'].includes(rawFormat)) {
+      res.status(400).json({ error: 'Invalid export format.' });
+      return;
+    }
+
+    const escapeCsvCell = (value: unknown): string => {
+      const str = value === null || value === undefined ? '' : String(value);
+      const neutralized = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${neutralized.replace(/"/g, '""')}"`;
+    };
+
+    const store = loadStore();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    let rows: Record<string, string | number | boolean | null>[] = [];
+    let headers: string[] = [];
+
+    if (rawDataset === 'catalog') {
+      const released = getAccountCatalog(account.id, store);
+      const upcoming = getAccountUpcoming(account.id, store);
+      const allMedia = [...released, ...upcoming];
+      headers = [
+        'id',
+        'title',
+        'mediaType',
+        'year',
+        'maturityRating',
+        'country',
+        'genres',
+        'director',
+        'durationLabel',
+        'quality',
+        'viewCount',
+        'popularityScore',
+        'isUpcoming',
+        'isCustom',
+      ];
+      rows = allMedia.map((m) => ({
+        id: m.id,
+        title: m.title,
+        mediaType: m.mediaType,
+        year: m.year,
+        maturityRating: m.maturityRating,
+        country: m.country,
+        genres: m.genres.join('; '),
+        director: m.director,
+        durationLabel: m.durationLabel,
+        quality: m.quality,
+        viewCount: m.viewCount ?? 0,
+        popularityScore: m.popularityScore ?? 0,
+        isUpcoming: Boolean(m.isUpcoming),
+        isCustom: Boolean(m.isCustom),
+      }));
+    } else if (rawDataset === 'analytics') {
+      const released = getAccountCatalog(account.id, store);
+      const accountProfileIds = new Set(
+        store.profiles.filter((p) => p.accountId === account.id).map((p) => p.id)
+      );
+      const accountHistory = store.watchHistory.filter((h) => accountProfileIds.has(h.profileId));
+      headers = [
+        'id',
+        'title',
+        'mediaType',
+        'maturityRating',
+        'viewCount',
+        'watchSessions',
+        'completedSessions',
+        'completionRatePct',
+        'averageRating',
+        'ratingCount',
+      ];
+      rows = released.map((m) => {
+        const sessions = accountHistory.filter((h) => h.mediaId === m.id);
+        const completed = sessions.filter((h) => h.completed).length;
+        const rs = summarizeRatingsForMedia(store, account.id, m.id, '');
+        return {
+          id: m.id,
+          title: m.title,
+          mediaType: m.mediaType,
+          maturityRating: m.maturityRating,
+          viewCount: m.viewCount ?? 0,
+          watchSessions: sessions.length,
+          completedSessions: completed,
+          completionRatePct: sessions.length > 0 ? Math.round((completed / sessions.length) * 100) : 0,
+          averageRating: rs.averageRating,
+          ratingCount: rs.ratingCount,
+        };
+      });
+    } else {
+      const entries = store.libraryActivity
+        .filter((a) => a.accountId === account.id)
+        .sort((a, b) => b.timestamp - a.timestamp);
+      headers = [
+        'id',
+        'timestamp',
+        'action',
+        'adminProfileName',
+        'mediaTitle',
+        'summary',
+        'changedFieldsCount',
+        'imageChanged',
+      ];
+      rows = entries.map((e) => ({
+        id: e.id,
+        timestamp: new Date(e.timestamp).toISOString(),
+        action: e.action,
+        adminProfileName: e.adminProfileName,
+        mediaTitle: e.mediaTitle,
+        summary: e.summary,
+        changedFieldsCount: e.changedFields.length,
+        imageChanged: e.imageChanged,
+      }));
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    if (rawFormat === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="kinovault-${rawDataset}-${dateStamp}.json"`
+      );
+      res.send(JSON.stringify({ dataset: rawDataset, exportedAt: new Date().toISOString(), rows }, null, 2));
+      return;
+    }
+
+    const csvLines = [
+      headers.map(escapeCsvCell).join(','),
+      ...rows.map((row) => headers.map((h) => escapeCsvCell(row[h])).join(',')),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="kinovault-${rawDataset}-${dateStamp}.csv"`
+    );
+    res.send(csvLines.join('\r\n'));
   });
 
   app.use('/api', (_req: Request, res: Response) => {

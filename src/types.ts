@@ -112,6 +112,7 @@ export interface MediaItem {
   introStartSec?: number | null;
   introEndSec?: number | null;
   recapEndSec?: number | null;
+  reminderSet?: boolean;
 }
 
 export interface CatalogResponse {
@@ -374,4 +375,23 @@ export interface AdminAnalyticsResponse {
     viewCount: number;
     sharePercent: number;
   }[];
+}
+
+export interface ChapterMarker {
+  id: string;
+  title: string;
+  startSec: number;
+  description?: string;
+}
+
+export interface MediaChaptersResponse {
+  mediaId: string;
+  episodeId: string | null;
+  chapters: ChapterMarker[];
+}
+
+export interface RecommendationsResponse {
+  basisTitle: string | null;
+  reason: string;
+  items: MediaItem[];
 }

@@ -1624,4 +1624,230 @@ final class CatalogController
             'genre_breakdown' => $genres,
         ];
     }
+
+    public static function toggleReminder(array $profile, string $mediaId): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+
+        $pdo = Database::connection();
+        $pid = (string)$profile['id'];
+        $check = $pdo->prepare('SELECT 1 FROM release_reminders WHERE profile_id = ? AND media_id = ? LIMIT 1');
+        $check->execute([$pid, $mediaId]);
+        if ($check->fetchColumn()) {
+            $pdo->prepare('DELETE FROM release_reminders WHERE profile_id = ? AND media_id = ?')->execute([$pid, $mediaId]);
+            return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'reminder_set' => false];
+        }
+        $pdo->prepare('INSERT INTO release_reminders (profile_id, media_id) VALUES (?, ?)')->execute([$pid, $mediaId]);
+        return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'reminder_set' => true];
+    }
+
+    public static function listReminders(array $profile): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT media_id FROM release_reminders WHERE profile_id = ? ORDER BY created_at DESC');
+        $stmt->execute([(string)$profile['id']]);
+        return array_column($stmt->fetchAll() ?: [], 'media_id');
+    }
+
+    public static function getChaptersForMedia(array $profile, string $mediaId, ?string $episodeId = null): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+
+        $pdo = Database::connection();
+        if ($episodeId !== null && $episodeId !== '') {
+            $stmt = $pdo->prepare(
+                'SELECT id, title, description, start_sec
+                 FROM media_chapters
+                 WHERE media_id = ? AND episode_id = ?
+                 ORDER BY start_sec ASC'
+            );
+            $stmt->execute([$mediaId, $episodeId]);
+        } else {
+            $stmt = $pdo->prepare(
+                'SELECT id, title, description, start_sec
+                 FROM media_chapters
+                 WHERE media_id = ? AND episode_id IS NULL
+                 ORDER BY start_sec ASC'
+            );
+            $stmt->execute([$mediaId]);
+        }
+        $rows = $stmt->fetchAll() ?: [];
+        if (empty($rows)) {
+            $dur = max(12, (int)($media['duration_seconds'] ?? 24));
+            $q = (int)floor($dur / 4);
+            $rows = [
+                ['id' => $mediaId . '-ch-1', 'title' => 'Opening Scene', 'description' => null, 'start_sec' => 0],
+                ['id' => $mediaId . '-ch-2', 'title' => 'Act I · Inciting Moment', 'description' => null, 'start_sec' => max(1, $q)],
+                ['id' => $mediaId . '-ch-3', 'title' => 'Act II · Turning Point', 'description' => null, 'start_sec' => max(2, $q * 2)],
+                ['id' => $mediaId . '-ch-4', 'title' => 'Finale & Resolution', 'description' => null, 'start_sec' => max(3, $q * 3)],
+            ];
+        }
+        return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'episode_id' => $episodeId, 'chapters' => $rows];
+    }
+
+    public static function getRecommendations(string $userId, array $profile): array
+    {
+        $maxRating = (string)$profile['max_rating'];
+        $allowedRatings = [];
+        $maxOrder = Security::MATURITY_ORDER[$maxRating] ?? 0;
+        foreach (Security::MATURITY_ORDER as $r => $lvl) {
+            if ($lvl <= $maxOrder) {
+                $allowedRatings[] = $r;
+            }
+        }
+        $inPh = implode(',', array_fill(0, count($allowedRatings), '?'));
+        $pdo = Database::connection();
+
+        $histStmt = $pdo->prepare(
+            "SELECT m.id, m.title, m.director, m.media_type
+             FROM watch_history h
+             INNER JOIN media_items m ON m.id = h.media_id
+             WHERE h.profile_id = ? AND m.is_upcoming = 0 AND m.maturity_rating IN ({$inPh})
+             ORDER BY h.watched_at DESC
+             LIMIT 1"
+        );
+        $histStmt->execute(array_merge([(string)$profile['id']], $allowedRatings));
+        $basis = $histStmt->fetch() ?: null;
+        $reason = $basis ? "Because you watched {$basis['title']}" : 'Curated from popular titles in your vault';
+
+        if ($basis) {
+            $recStmt = $pdo->prepare(
+                "SELECT m.id, m.title, m.media_type, m.maturity_rating, m.release_year, m.duration_label, m.backdrop_url,
+                        m.popularity_score, m.view_count,
+                        COUNT(mg2.genre_id) AS shared_genres
+                 FROM media_items m
+                 LEFT JOIN media_genres mg2 ON mg2.media_id = m.id
+                    AND mg2.genre_id IN (SELECT genre_id FROM media_genres WHERE media_id = ?)
+                 WHERE m.is_upcoming = 0 AND m.id <> ? AND m.maturity_rating IN ({$inPh})
+                 GROUP BY m.id
+                 ORDER BY (shared_genres * 4 + IF(m.director = ?, 3, 0) + IF(m.media_type = ?, 1, 0)) DESC,
+                          m.popularity_score DESC
+                 LIMIT 6"
+            );
+            $recStmt->execute(array_merge(
+                [(string)$basis['id'], (string)$basis['id']],
+                $allowedRatings,
+                [(string)$basis['director'], (string)$basis['media_type']]
+            ));
+        } else {
+            $recStmt = $pdo->prepare(
+                "SELECT m.id, m.title, m.media_type, m.maturity_rating, m.release_year, m.duration_label, m.backdrop_url,
+                        m.popularity_score, m.view_count
+                 FROM media_items m
+                 WHERE m.is_upcoming = 0 AND m.maturity_rating IN ({$inPh})
+                 ORDER BY m.popularity_score DESC, m.view_count DESC
+                 LIMIT 6"
+            );
+            $recStmt->execute($allowedRatings);
+        }
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'basis_title' => $basis ? (string)$basis['title'] : null,
+            'reason' => $reason,
+            'items' => $recStmt->fetchAll() ?: [],
+        ];
+    }
+
+    public static function exportAdminDataset(string $userId, array $profile, string $dataset, string $format): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $dataset = strtolower(trim($dataset));
+        $format = strtolower(trim($format));
+        if (!in_array($dataset, ['catalog', 'analytics', 'activity'], true)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Invalid export dataset.'];
+        }
+        if (!in_array($format, ['csv', 'json'], true)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Invalid export format.'];
+        }
+
+        $pdo = Database::connection();
+        $headers = [];
+        $rows = [];
+
+        if ($dataset === 'catalog') {
+            $headers = ['id', 'title', 'media_type', 'release_year', 'maturity_rating', 'country', 'director', 'duration_label', 'quality', 'view_count', 'popularity_score', 'is_upcoming', 'is_custom'];
+            $stmt = $pdo->query(
+                'SELECT id, title, media_type, release_year, maturity_rating, country, director, duration_label, quality, view_count, popularity_score, is_upcoming, is_custom
+                 FROM media_items ORDER BY is_upcoming ASC, title ASC'
+            );
+            $rows = $stmt->fetchAll() ?: [];
+        } elseif ($dataset === 'analytics') {
+            $headers = ['id', 'title', 'media_type', 'maturity_rating', 'view_count', 'watch_sessions', 'completed_sessions', 'average_rating', 'rating_count'];
+            $stmt = $pdo->prepare(
+                'SELECT m.id, m.title, m.media_type, m.maturity_rating, m.view_count,
+                        COUNT(DISTINCT h.profile_id) AS watch_sessions,
+                        SUM(CASE WHEN h.completed = 1 THEN 1 ELSE 0 END) AS completed_sessions,
+                        ROUND(AVG(r.rating), 1) AS average_rating,
+                        COUNT(DISTINCT r.profile_id) AS rating_count
+                 FROM media_items m
+                 LEFT JOIN watch_history h ON h.media_id = m.id
+                 LEFT JOIN user_profiles p ON p.id = h.profile_id AND p.user_id = ?
+                 LEFT JOIN media_ratings r ON r.media_id = m.id AND r.user_id = ?
+                 WHERE m.is_upcoming = 0
+                 GROUP BY m.id
+                 ORDER BY m.view_count DESC'
+            );
+            $stmt->execute([$userId, $userId]);
+            $rows = $stmt->fetchAll() ?: [];
+        } else {
+            $headers = ['id', 'created_at', 'action_type', 'admin_profile_name', 'media_title', 'summary', 'image_changed'];
+            $stmt = $pdo->prepare(
+                'SELECT id, created_at, action_type, admin_profile_name, media_title, summary, image_changed
+                 FROM media_activity_log WHERE user_id = ? ORDER BY created_at DESC'
+            );
+            $stmt->execute([$userId]);
+            $rows = $stmt->fetchAll() ?: [];
+        }
+
+        $dateStamp = date('Y-m-d');
+        if ($format === 'json') {
+            return [
+                'ok' => true,
+                'status' => 200,
+                'content_type' => 'application/json; charset=utf-8',
+                'filename' => "kinovault-{$dataset}-{$dateStamp}.json",
+                'body' => json_encode(['dataset' => $dataset, 'exported_at' => date('c'), 'rows' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES),
+            ];
+        }
+
+        $csvCell = static function ($value): string {
+            $str = $value === null ? '' : (string)$value;
+            if ($str !== '' && preg_match('/^[=+\-@\t\r]/', $str)) {
+                $str = "'" . $str;
+            }
+            return '"' . str_replace('"', '""', $str) . '"';
+        };
+        $lines = [implode(',', array_map($csvCell, $headers))];
+        foreach ($rows as $r) {
+            $vals = [];
+            foreach ($headers as $h) {
+                $vals[] = $csvCell($r[$h] ?? '');
+            }
+            $lines[] = implode(',', $vals);
+        }
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'content_type' => 'text/csv; charset=utf-8',
+            'filename' => "kinovault-{$dataset}-{$dateStamp}.csv",
+            'body' => implode("\r\n", $lines),
+        ];
+    }
 }

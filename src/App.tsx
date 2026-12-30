@@ -6,6 +6,7 @@ import { BrowseSavedBar, type SavedBrowseFilter } from './components/BrowseSaved
 import { CinemaCard } from './components/CinemaCard';
 import { CinemaRow } from './components/CinemaRow';
 import { HeroBanner } from './components/HeroBanner';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { MyListView } from './components/MyListView';
 import { Navbar, type BrowsePreset, type NavSection } from './components/Navbar';
 import { ProfileGate } from './components/ProfileGate';
@@ -23,6 +24,7 @@ import type {
   EpisodeItem,
   MediaEpisodesResponse,
   MediaItem,
+  RecommendationsResponse,
   ReleaseStatus,
   UpcomingCatalogResponse,
   UserIssuesResponse,
@@ -39,6 +41,11 @@ export default function App() {
 
   const [catalog, setCatalog] = useState<MediaItem[]>([]);
   const [upcomingItems, setUpcomingItems] = useState<MediaItem[]>([]);
+  const [recommendations, setRecommendations] = useState<RecommendationsResponse>({
+    basisTitle: null,
+    reason: 'Recommended for You',
+    items: [],
+  });
   const [browseItems, setBrowseItems] = useState<MediaItem[]>([]);
   const [genres, setGenres] = useState<string[]>(['All Titles']);
   const [countries, setCountries] = useState<string[]>([]);
@@ -239,9 +246,10 @@ export default function App() {
     if (!activeProfile) return;
     setCatalogLoading(true);
     try {
-      const [catalogResult, upcomingResult] = await Promise.allSettled([
+      const [catalogResult, upcomingResult, recResult] = await Promise.allSettled([
         apiRequest<CatalogResponse>('/api/catalog'),
         apiRequest<UpcomingCatalogResponse>('/api/catalog/upcoming'),
+        apiRequest<RecommendationsResponse>('/api/catalog/recommendations'),
       ]);
 
       if (catalogResult.status === 'fulfilled') {
@@ -258,6 +266,12 @@ export default function App() {
       } else {
         setUpcomingItems([]);
       }
+
+      if (recResult.status === 'fulfilled') {
+        setRecommendations(recResult.value);
+      } else {
+        setRecommendations({ basisTitle: null, reason: 'Recommended for You', items: [] });
+      }
     } finally {
       setCatalogLoading(false);
     }
@@ -269,6 +283,7 @@ export default function App() {
     } else {
       setCatalog([]);
       setUpcomingItems([]);
+      setRecommendations({ basisTitle: null, reason: 'Recommended for You', items: [] });
     }
   }, [activeProfile, loadCatalog]);
 
@@ -434,6 +449,28 @@ export default function App() {
     setSupportModalState({ open: false, preselectedMedia: null });
     setUpcomingItems([]);
     resetBrowseFilters(false);
+  }
+
+  async function handleToggleReminder(item: MediaItem) {
+    const nextReminder = !Boolean(item.reminderSet);
+    const applyReminder = (value: boolean) => {
+      const updateList = (list: MediaItem[]) =>
+        list.map((m) => (m.id === item.id ? { ...m, reminderSet: value } : m));
+      setUpcomingItems(updateList);
+      setBrowseItems(updateList);
+      setDetailItem((prev) => (prev && prev.id === item.id ? { ...prev, reminderSet: value } : prev));
+    };
+
+    applyReminder(nextReminder);
+    try {
+      const res = await apiRequest<{ mediaId: string; reminderSet: boolean }>(
+        `/api/reminders/${encodeURIComponent(item.id)}`,
+        { method: 'POST' }
+      );
+      applyReminder(res.reminderSet);
+    } catch {
+      applyReminder(!nextReminder);
+    }
   }
 
   async function handleToggleWatchlist(item: MediaItem) {
@@ -796,7 +833,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#08090B] text-[#F5F5F7] flex flex-col">
+    <div className="min-h-screen bg-[#08090B] text-[#F5F5F7] flex flex-col pb-16 md:pb-0">
       <Navbar
         activeSection={section}
         activeMediaType={selectedType}
@@ -1312,6 +1349,19 @@ export default function App() {
                 maxRating={activeProfile.maxRating}
               />
 
+              {recommendations.items.length > 0 && (
+                <CinemaRow
+                  title={recommendations.basisTitle ? 'Because You Watched' : 'Recommended for You'}
+                  subtitle={recommendations.reason}
+                  items={recommendations.items}
+                  onPlay={(item) => handlePlayMedia(item)}
+                  onMoreInfo={setDetailItem}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onToggleFavorite={handleToggleFavorite}
+                  maxRating={activeProfile.maxRating}
+                />
+              )}
+
               <CinemaRow
                 title="Popular"
                 subtitle="Most-watched films and series across the vault"
@@ -1401,6 +1451,7 @@ export default function App() {
           onClose={() => setDetailItem(null)}
           onPlay={handlePlayMedia}
           onToggleWatchlist={handleToggleWatchlist}
+          onToggleReminder={handleToggleReminder}
           onReportIssue={(item) => setSupportModalState({ open: true, preselectedMedia: item })}
           onSelectRelated={(rel) => setDetailItem(rel)}
           onRatingUpdated={handleRatingUpdated}
@@ -1441,6 +1492,19 @@ export default function App() {
           if (isPrimaryAdmin) {
             void refreshAdminIssueCounts();
           }
+        }}
+      />
+
+      <MobileBottomNav
+        activeSection={section}
+        isPrimaryAdmin={isPrimaryAdmin}
+        openIssuesCount={adminIssueCounts.open}
+        onNavigate={(next) => {
+          if (next === 'security' && activeProfile.isKids) return;
+          if (next === 'admin' && !isPrimaryAdmin) return;
+          if (next === 'admin') setAdminIssuesNonce(0);
+          setSection(next);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />
     </div>

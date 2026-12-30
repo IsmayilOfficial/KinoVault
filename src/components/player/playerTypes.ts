@@ -1,0 +1,137 @@
+import type { ChapterMarker } from '../../types';
+
+export type CaptionSize = 'sm' | 'md' | 'lg' | 'xl';
+export type CaptionBgOpacity = 0 | 50 | 80 | 100;
+
+export interface CaptionStylePrefs {
+  size: CaptionSize;
+  bgOpacity: CaptionBgOpacity;
+}
+
+export interface StoredPlayerPrefs {
+  playbackRate: number;
+  subtitleCode: string;
+  volume: number;
+  muted: boolean;
+  captionStyle: CaptionStylePrefs;
+}
+
+export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
+
+export const CAPTION_SIZE_OPTIONS: { id: CaptionSize; label: string; className: string }[] = [
+  { id: 'sm', label: 'Small', className: 'text-xs sm:text-sm' },
+  { id: 'md', label: 'Medium', className: 'text-sm sm:text-base' },
+  { id: 'lg', label: 'Large', className: 'text-base sm:text-xl' },
+  { id: 'xl', label: 'XL', className: 'text-lg sm:text-2xl' },
+];
+
+export const CAPTION_OPACITY_OPTIONS: { value: CaptionBgOpacity; label: string }[] = [
+  { value: 0, label: '0%' },
+  { value: 50, label: '50%' },
+  { value: 80, label: '80%' },
+  { value: 100, label: '100%' },
+];
+
+export const SHORTCUT_ITEMS: { keys: string[]; label: string }[] = [
+  { keys: ['Space', 'K'], label: 'Play or pause playback' },
+  { keys: ['←', '→'], label: 'Seek backward / forward 5s' },
+  { keys: ['↑', '↓'], label: 'Adjust volume by 10%' },
+  { keys: ['[', ']'], label: 'Decrease / increase speed' },
+  { keys: ['S'], label: 'Skip Recap or Intro (when shown)' },
+  { keys: ['L'], label: 'Open / close chapters list' },
+  { keys: ['P'], label: 'Toggle Picture-in-Picture' },
+  { keys: ['C'], label: 'Toggle audio & subtitles menu' },
+  { keys: ['M'], label: 'Mute or unmute audio' },
+  { keys: ['F'], label: 'Toggle fullscreen mode' },
+  { keys: ['?'], label: 'Show / hide this shortcut guide' },
+  { keys: ['Esc'], label: 'Close menus or exit player' },
+];
+
+export function formatTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function getCaptionSizeClass(size: CaptionSize): string {
+  return CAPTION_SIZE_OPTIONS.find((opt) => opt.id === size)?.className ?? 'text-sm sm:text-base';
+}
+
+export function getCaptionBgClass(bgOpacity: CaptionBgOpacity): string {
+  if (bgOpacity === 0) return 'bg-transparent [text-shadow:0_2px_6px_rgba(0,0,0,0.95)] border-transparent';
+  if (bgOpacity === 50) return 'bg-black/50 border-white/10';
+  if (bgOpacity === 100) return 'bg-black border-white/20';
+  return 'bg-black/80 border-white/10';
+}
+
+export function findActiveChapter(chapters: ChapterMarker[], currentTime: number): ChapterMarker | null {
+  if (chapters.length === 0) return null;
+  let active = chapters[0];
+  for (const ch of chapters) {
+    if (ch.startSec <= currentTime + 0.25) {
+      active = ch;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+const VALID_CAPTION_SIZES: CaptionSize[] = ['sm', 'md', 'lg', 'xl'];
+const VALID_OPACITIES: CaptionBgOpacity[] = [0, 50, 80, 100];
+
+export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
+  const fallback: StoredPlayerPrefs = {
+    playbackRate: 1,
+    subtitleCode: 'off',
+    volume: 0.8,
+    muted: false,
+    captionStyle: { size: 'md', bgOpacity: 80 },
+  };
+  if (!profileId) return fallback;
+  try {
+    const raw = window.localStorage.getItem(`kv_player_prefs_${profileId}`);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<StoredPlayerPrefs>;
+    const rate =
+      typeof parsed.playbackRate === 'number' && PLAYBACK_RATES.includes(parsed.playbackRate)
+        ? parsed.playbackRate
+        : 1;
+    const sub =
+      typeof parsed.subtitleCode === 'string' && parsed.subtitleCode.length <= 24
+        ? parsed.subtitleCode
+        : 'off';
+    const vol =
+      typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+        ? Math.max(0, Math.min(1, parsed.volume))
+        : 0.8;
+    const rawSize = parsed.captionStyle?.size;
+    const rawOpacity = parsed.captionStyle?.bgOpacity;
+    const captionStyle: CaptionStylePrefs = {
+      size: rawSize && VALID_CAPTION_SIZES.includes(rawSize) ? rawSize : 'md',
+      bgOpacity:
+        typeof rawOpacity === 'number' && VALID_OPACITIES.includes(rawOpacity as CaptionBgOpacity)
+          ? (rawOpacity as CaptionBgOpacity)
+          : 80,
+    };
+    return {
+      playbackRate: rate,
+      subtitleCode: sub,
+      volume: vol,
+      muted: Boolean(parsed.muted),
+      captionStyle,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+export function savePlayerPrefs(profileId: string | undefined, prefs: StoredPlayerPrefs): void {
+  if (!profileId) return;
+  try {
+    window.localStorage.setItem(`kv_player_prefs_${profileId}`, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}

@@ -20,6 +20,7 @@ import type {
 } from '../types';
 import { AdminActivityTab, type ActivityFilterAction } from './admin/AdminActivityTab';
 import { AdminAnalyticsTab } from './admin/AdminAnalyticsTab';
+import { AdminExportBar } from './admin/AdminExportBar';
 import {
   AdminIssuesTab,
   type IssueCountsSummary,
@@ -783,6 +784,17 @@ export function AdminStudioView({
           {success}
         </div>
       )}
+
+      <AdminExportBar
+        onSuccess={(msg) => {
+          setError('');
+          setSuccess(msg);
+        }}
+        onError={(msg) => {
+          setSuccess('');
+          setError(msg);
+        }}
+      />
 
       {activeTab === 'library' ? (
         <AdminLibraryTab
