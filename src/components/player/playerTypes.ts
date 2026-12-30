@@ -165,3 +165,66 @@ export function saveAutoPlayNext(enabled: boolean): void {
     // Ignore storage quota restrictions
   }
 }
+
+export interface AmbientRgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+export function loadAmbientGlow(): boolean {
+  try {
+    const raw = window.localStorage.getItem('kv_ambient_glow');
+    if (raw === null) return true;
+    return raw !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function saveAmbientGlow(enabled: boolean): void {
+  try {
+    window.localStorage.setItem('kv_ambient_glow', enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+export function sampleVideoAverageColor(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement
+): AmbientRgb | null {
+  if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+    return null;
+  }
+  const width = 16;
+  const height = 9;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+
+  try {
+    ctx.drawImage(video, 0, 0, width, height);
+    const { data } = ctx.getImageData(0, 0, width, height);
+    let rSum = 0;
+    let gSum = 0;
+    let bSum = 0;
+    const pixelCount = data.length / 4;
+    if (pixelCount === 0) return null;
+
+    for (let i = 0; i < data.length; i += 4) {
+      rSum += data[i];
+      gSum += data[i + 1];
+      bSum += data[i + 2];
+    }
+
+    return {
+      r: Math.round(rSum / pixelCount),
+      g: Math.round(gSum / pixelCount),
+      b: Math.round(bSum / pixelCount),
+    };
+  } catch {
+    return null;
+  }
+}

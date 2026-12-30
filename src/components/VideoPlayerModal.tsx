@@ -26,12 +26,16 @@ import {
   findActiveChapter,
   getCaptionBgClass,
   getCaptionSizeClass,
+  loadAmbientGlow,
   loadAutoPlayNext,
   loadPlayerPrefs,
   PLAYBACK_RATES,
+  sampleVideoAverageColor,
+  saveAmbientGlow,
   saveAutoPlayNext,
   savePlayerPrefs,
   SLEEP_TIMER_OPTIONS,
+  type AmbientRgb,
   type CaptionStylePrefs,
   type SleepTimerMode,
 } from './player/playerTypes';
@@ -67,6 +71,7 @@ export function VideoPlayerModal({
 }: VideoPlayerModalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
 
   const initialPrefs = useMemo(() => loadPlayerPrefs(profileId), [profileId]);
@@ -122,6 +127,8 @@ export function VideoPlayerModal({
   const [playbackRate, setPlaybackRate] = useState(initialPrefs.playbackRate);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePrefs>(initialPrefs.captionStyle);
   const [autoPlayNext, setAutoPlayNext] = useState<boolean>(() => loadAutoPlayNext());
+  const [ambientGlow, setAmbientGlow] = useState<boolean>(() => loadAmbientGlow());
+  const [ambientRgb, setAmbientRgb] = useState<AmbientRgb>({ r: 120, g: 24, b: 32 });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -707,20 +714,78 @@ export function VideoPlayerModal({
     return () => window.clearInterval(timer);
   }, [persistProgress]);
 
+  const updateAmbientSample = useCallback(() => {
+    if (!ambientGlow) return;
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (!sampleCanvasRef.current && typeof document !== 'undefined') {
+      sampleCanvasRef.current = document.createElement('canvas');
+    }
+    const canvas = sampleCanvasRef.current;
+    if (!canvas) return;
+    const next = sampleVideoAverageColor(vid, canvas);
+    if (!next) return;
+    setAmbientRgb((prev) => {
+      if (
+        Math.abs(prev.r - next.r) < 3 &&
+        Math.abs(prev.g - next.g) < 3 &&
+        Math.abs(prev.b - next.b) < 3
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [ambientGlow]);
+
+  useEffect(() => {
+    if (!ambientGlow || !playing) return;
+    let rafId = 0;
+    let lastSampleAt = 0;
+    const tick = (now: number) => {
+      if (now - lastSampleAt >= 120) {
+        lastSampleAt = now;
+        updateAmbientSample();
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [ambientGlow, playing, updateAmbientSample]);
+
   const subtitleSummaryLabel = activeSubtitleTrack
     ? `${(activeAudioTrack?.code ?? 'en').toUpperCase()} · ${activeSubtitleTrack.code.toUpperCase()}`
     : 'Audio & Subtitles';
+
+  const ambientCssRgb = `${ambientRgb.r}, ${ambientRgb.g}, ${ambientRgb.b}`;
 
   return (
     <div
       ref={containerRef}
       onMouseMove={scheduleHideControls}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed inset-0 z-50 bg-black flex flex-col justify-center select-none"
+      className="fixed inset-0 z-50 bg-[#040507] flex flex-col justify-center select-none overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-label={`Playing ${item.title}${episode ? ` S${episode.seasonNumber} E${episode.episodeNumber}` : ''}`}
     >
+      {/* Glowing Ambient Cinema Backdrop matching average color of current frame */}
+      {ambientGlow && !streamError && (
+        <div
+          aria-hidden="true"
+          data-testid="player-ambient-backdrop"
+          className="pointer-events-none absolute inset-0 z-0 transition-all duration-500 ease-out"
+          style={{
+            background: `radial-gradient(ellipse 80% 72% at 50% 50%, rgba(${ambientCssRgb}, 0.42) 0%, rgba(${ambientCssRgb}, 0.16) 52%, rgba(4, 5, 7, 0.96) 100%)`,
+          }}
+        >
+          <div
+            className="absolute inset-8 sm:inset-16 rounded-full blur-3xl opacity-55 transition-colors duration-500 ease-out"
+            style={{
+              backgroundColor: `rgba(${ambientCssRgb}, 0.35)`,
+            }}
+          />
+        </div>
+      )}
       {/* Top Overlay Header */}
       <div
         className={`absolute top-0 inset-x-0 z-20 px-4 sm:px-6 py-4 sm:py-5 bg-gradient-to-b from-black/85 to-transparent flex items-center justify-between gap-3 transition-opacity duration-200 ${
@@ -796,51 +861,78 @@ export function VideoPlayerModal({
       </div>
 
       {/* Video Surface */}
-      <div className="relative w-full h-full flex items-center justify-center" onClick={togglePlay}>
+      <div
+        className={`relative z-10 w-full h-full flex items-center justify-center ${
+          ambientGlow && !isFullscreen ? 'p-4 sm:p-10 md:p-14' : ''
+        }`}
+        onClick={togglePlay}
+      >
         {streamUrl ? (
-          <video
-            ref={videoRef}
-            src={streamUrl}
-            poster={posterUrl}
-            playsInline
-            autoPlay
-            controlsList="nodownload"
-            onContextMenu={(e) => e.preventDefault()}
-            className="w-full h-full max-h-screen object-contain"
-            onLoadedMetadata={(e) => {
-              const vid = e.currentTarget;
-              if (vid.duration && Number.isFinite(vid.duration)) setDuration(vid.duration);
-              if (startPosition > 0 && startPosition < (vid.duration || duration) - 1) {
-                vid.currentTime = startPosition;
-              }
-              vid.volume = volume;
-              vid.muted = muted;
-              vid.playbackRate = playbackRate;
-            }}
-            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-            onPlay={() => {
-              setPlaying(true);
-              setUpNextCountdown(null);
-              scheduleHideControls();
-            }}
-            onPause={() => {
-              setPlaying(false);
-              setControlsVisible(true);
-            }}
-            onEnded={() => {
-              setPlaying(false);
-              setControlsVisible(true);
-              void persistProgress(duration);
-              if (sleepTimerMode === 'end') {
-                setSleepTimerMode('off');
-                setSleepRemainingSec(null);
-                setSleepPausedVisible(true);
-                return;
-              }
-              if (autoPlayNext && upNextTarget) setUpNextCountdown(10);
-            }}
-            onError={() => setStreamError('Stream license expired or unauthorized for this profile.')}
-          />
+          <div
+            className={`relative flex items-center justify-center transition-all duration-500 ease-out ${
+              ambientGlow && !isFullscreen
+                ? 'w-full max-w-6xl max-h-[82vh] aspect-video rounded-xl overflow-hidden bg-black'
+                : 'w-full h-full max-h-screen'
+            }`}
+            style={
+              ambientGlow && !streamError
+                ? {
+                    boxShadow: `0 0 110px 26px rgba(${ambientCssRgb}, 0.48), 0 0 36px 4px rgba(${ambientCssRgb}, 0.3)`,
+                  }
+                : undefined
+            }
+          >
+            <video
+              ref={videoRef}
+              src={streamUrl}
+              poster={posterUrl}
+              playsInline
+              autoPlay
+              controlsList="nodownload"
+              onContextMenu={(e) => e.preventDefault()}
+              className="w-full h-full object-contain"
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                if (vid.duration && Number.isFinite(vid.duration)) setDuration(vid.duration);
+                if (startPosition > 0 && startPosition < (vid.duration || duration) - 1) {
+                  vid.currentTime = startPosition;
+                }
+                vid.volume = volume;
+                vid.muted = muted;
+                vid.playbackRate = playbackRate;
+              }}
+              onLoadedData={() => updateAmbientSample()}
+              onSeeked={() => updateAmbientSample()}
+              onTimeUpdate={(e) => {
+                setCurrentTime(e.currentTarget.currentTime);
+                updateAmbientSample();
+              }}
+              onPlay={() => {
+                setPlaying(true);
+                setUpNextCountdown(null);
+                scheduleHideControls();
+                updateAmbientSample();
+              }}
+              onPause={() => {
+                setPlaying(false);
+                setControlsVisible(true);
+                updateAmbientSample();
+              }}
+              onEnded={() => {
+                setPlaying(false);
+                setControlsVisible(true);
+                void persistProgress(duration);
+                if (sleepTimerMode === 'end') {
+                  setSleepTimerMode('off');
+                  setSleepRemainingSec(null);
+                  setSleepPausedVisible(true);
+                  return;
+                }
+                if (autoPlayNext && upNextTarget) setUpNextCountdown(10);
+              }}
+              onError={() => setStreamError('Stream license expired or unauthorized for this profile.')}
+            />
+          </div>
         ) : !streamError ? (
           <div className="text-xs text-[#9CA3AF]">Verifying stream license...</div>
         ) : null}
@@ -983,10 +1075,19 @@ export function VideoPlayerModal({
               selectedSubtitleCode={selectedSubtitleCode}
               captionStyle={captionStyle}
               autoPlayNext={autoPlayNext}
+              ambientGlow={ambientGlow}
               onToggleAutoPlayNext={() => {
                 setAutoPlayNext((prev) => {
                   const next = !prev;
                   saveAutoPlayNext(next);
+                  return next;
+                });
+                scheduleHideControls();
+              }}
+              onToggleAmbientGlow={() => {
+                setAmbientGlow((prev) => {
+                  const next = !prev;
+                  saveAmbientGlow(next);
                   return next;
                 });
                 scheduleHideControls();

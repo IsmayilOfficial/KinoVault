@@ -21,7 +21,9 @@ interface AudioSubtitlesMenuProps {
   selectedSubtitleCode: string;
   captionStyle: CaptionStylePrefs;
   autoPlayNext: boolean;
+  ambientGlow: boolean;
   onToggleAutoPlayNext: () => void;
+  onToggleAmbientGlow: () => void;
   onSelectAudio: (code: string) => void;
   onSelectSubtitle: (code: string) => void;
   onChangeCaptionStyle: (next: CaptionStylePrefs) => void;
@@ -36,7 +38,9 @@ export function AudioSubtitlesMenu({
   selectedSubtitleCode,
   captionStyle,
   autoPlayNext,
+  ambientGlow,
   onToggleAutoPlayNext,
+  onToggleAmbientGlow,
   onSelectAudio,
   onSelectSubtitle,
   onChangeCaptionStyle,
@@ -206,27 +210,51 @@ export function AudioSubtitlesMenu({
         </div>
       </div>
 
-      {/* Playback Behavior Toggle */}
-      <div className="border-t border-white/10 pt-3 flex items-center justify-between gap-3">
-        <div>
-          <div className="text-xs font-medium text-white">Auto-play next episode</div>
-          <div className="text-[11px] text-[#9CA3AF]">Start countdown automatically when playback ends</div>
-        </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={autoPlayNext}
-          onClick={onToggleAutoPlayNext}
-          className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border border-white/15 transition-colors ${
-            autoPlayNext ? 'bg-[#E50914]' : 'bg-[#08090B]'
-          }`}
-        >
-          <span
-            className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform transition-transform mt-px ${
-              autoPlayNext ? 'translate-x-5' : 'translate-x-0.5'
+      {/* Playback Behavior Toggles */}
+      <div className="border-t border-white/10 pt-3 space-y-3">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-medium text-white">Auto-play next episode</div>
+            <div className="text-[11px] text-[#9CA3AF]">Start countdown automatically when playback ends</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoPlayNext}
+            onClick={onToggleAutoPlayNext}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border border-white/15 transition-colors ${
+              autoPlayNext ? 'bg-[#E50914]' : 'bg-[#08090B]'
             }`}
-          />
-        </button>
+          >
+            <span
+              className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform transition-transform mt-px ${
+                autoPlayNext ? 'translate-x-5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-medium text-white">Ambient frame glow</div>
+            <div className="text-[11px] text-[#9CA3AF]">Soft cinema halo matching the current video frame</div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={ambientGlow}
+            onClick={onToggleAmbientGlow}
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border border-white/15 transition-colors ${
+              ambientGlow ? 'bg-[#E50914]' : 'bg-[#08090B]'
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-5 w-5 rounded-full bg-white shadow transform transition-transform mt-px ${
+                ambientGlow ? 'translate-x-5' : 'translate-x-0.5'
+              }`}
+            />
+          </button>
+        </div>
       </div>
     </div>
   );
