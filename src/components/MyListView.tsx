@@ -10,18 +10,22 @@ import {
   Play,
   RotateCcw,
   Search,
+  Users,
   X,
 } from 'lucide-react';
-import type { CollectionItem, MaturityRating, MediaItem } from '../types';
+import type { CollectionItem, MaturityRating, MediaItem, UserProfile } from '../types';
 import { CinemaCard } from './CinemaCard';
 import { CollectionsTabPanel } from './CollectionsTabPanel';
+import { MovieNightPanel } from './MovieNightPanel';
 
-export type MyListTab = 'saved' | 'favorites' | 'collections' | 'reminders';
+export type MyListTab = 'saved' | 'favorites' | 'collections' | 'matcher' | 'reminders';
 type MyListSort = 'featured' | 'newest' | 'rated' | 'title' | 'in_progress';
 
 interface MyListViewProps {
+  profileId: string;
   profileName: string;
   maxRating: MaturityRating;
+  profiles: UserProfile[];
   items: MediaItem[];
   favoriteItems: MediaItem[];
   upcomingItems: MediaItem[];
@@ -30,6 +34,7 @@ interface MyListViewProps {
   tabNonce?: number;
   highlightedCollectionId?: string | null;
   onPlay: (item: MediaItem) => void;
+  onPlayCollection?: (items: MediaItem[], startIndex: number, label: string) => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
@@ -56,8 +61,10 @@ interface MyListViewProps {
 }
 
 export function MyListView({
+  profileId,
   profileName,
   maxRating,
+  profiles,
   items,
   favoriteItems,
   upcomingItems,
@@ -66,6 +73,7 @@ export function MyListView({
   tabNonce = 0,
   highlightedCollectionId = null,
   onPlay,
+  onPlayCollection,
   onMoreInfo,
   onToggleWatchlist,
   onToggleFavorite,
@@ -171,6 +179,16 @@ export function MyListView({
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('matcher')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'matcher' ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              Movie Night
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('reminders')}
               className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
                 activeTab === 'reminders' ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
@@ -235,6 +253,18 @@ export function MyListView({
           onUpdateCollection={onUpdateCollection}
           onDeleteCollection={onDeleteCollection}
           onToggleCollectionItem={onToggleCollectionItem}
+          onPlay={onPlay}
+          onPlayAll={
+            onPlayCollection
+              ? (col) => onPlayCollection(col.items.filter((m) => !m.isUpcoming), 0, col.title)
+              : undefined
+          }
+          onMoreInfo={onMoreInfo}
+        />
+      ) : activeTab === 'matcher' ? (
+        <MovieNightPanel
+          profiles={profiles}
+          activeProfileId={profileId}
           onPlay={onPlay}
           onMoreInfo={onMoreInfo}
         />

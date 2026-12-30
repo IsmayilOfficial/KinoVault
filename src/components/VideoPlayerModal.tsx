@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { ArrowLeft, Clock, FastForward, Keyboard, MessageSquareWarning, Rewind, Shield, Zap } from 'lucide-react';
+import { ArrowLeft, Clock, FastForward, Keyboard, ListVideo, MessageSquareWarning, Rewind, Shield, Zap } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
 import type {
   AudioTrackOption,
@@ -9,7 +9,9 @@ import type {
   MediaBookmarkItem,
   MediaChaptersResponse,
   MediaItem,
+  MediaSubtitlesResponse,
   StreamTicketResponse,
+  SubtitleCueItem,
   SubtitleTrackOption,
 } from '../types';
 import { useToast } from './ToastContainer';
@@ -27,6 +29,7 @@ import {
   findActiveChapter,
   getCaptionBgClass,
   getCaptionSizeClass,
+  getCinemaPresetFilter,
   loadAmbientGlow,
   loadAutoPlayNext,
   loadPlayerPrefs,
@@ -37,15 +40,23 @@ import {
   savePlayerPrefs,
   SLEEP_TIMER_OPTIONS,
   type AmbientRgb,
+  type AudioBoostLevel,
   type CaptionStylePrefs,
+  type CinemaPreset,
   type SleepTimerMode,
 } from './player/playerTypes';
+
+const videoGainMap = new WeakMap<HTMLVideoElement, { ctx: AudioContext; gain: GainNode }>();
 
 interface VideoPlayerModalProps {
   item: MediaItem;
   episode?: EpisodeItem | null;
   nextEpisode?: EpisodeItem | null;
   nextItem?: MediaItem | null;
+  queueItems?: MediaItem[];
+  queueIndex?: number;
+  queueLabel?: string | null;
+  onPlayQueueItem?: (index: number) => void;
   profileId?: string;
   defaultSubtitleCode?: string | null;
   dailyLimitMinutes?: number | null;
@@ -68,6 +79,10 @@ export function VideoPlayerModal({
   episode = null,
   nextEpisode = null,
   nextItem = null,
+  queueItems,
+  queueIndex,
+  queueLabel = null,
+  onPlayQueueItem,
   profileId,
   defaultSubtitleCode = null,
   dailyLimitMinutes = null,
@@ -145,6 +160,9 @@ export function VideoPlayerModal({
   const [duration, setDuration] = useState(targetDuration);
   const [playbackRate, setPlaybackRate] = useState(initialPrefs.playbackRate);
   const [captionStyle, setCaptionStyle] = useState<CaptionStylePrefs>(initialPrefs.captionStyle);
+  const [audioBoost, setAudioBoost] = useState<AudioBoostLevel>(initialPrefs.audioBoost);
+  const [cinemaPreset, setCinemaPreset] = useState<CinemaPreset>(initialPrefs.cinemaPreset);
+  const [subtitleCues, setSubtitleCues] = useState<SubtitleCueItem[]>([]);
   const [autoPlayNext, setAutoPlayNext] = useState<boolean>(() => loadAutoPlayNext());
   const [ambientGlow, setAmbientGlow] = useState<boolean>(() => loadAmbientGlow());
   const [ambientRgb, setAmbientRgb] = useState<AmbientRgb>({ r: 120, g: 24, b: 32 });
@@ -180,8 +198,10 @@ export function VideoPlayerModal({
       volume,
       muted,
       captionStyle,
+      audioBoost,
+      cinemaPreset,
     });
-  }, [captionStyle, muted, playbackRate, profileId, selectedSubtitleCode, volume]);
+  }, [audioBoost, captionStyle, cinemaPreset, muted, playbackRate, profileId, selectedSubtitleCode, volume]);
 
   useEffect(() => {
     const prefs = loadPlayerPrefs(profileId);
@@ -192,6 +212,8 @@ export function VideoPlayerModal({
     setVolume(prefs.volume);
     setMuted(prefs.muted);
     setCaptionStyle(prefs.captionStyle);
+    setAudioBoost(prefs.audioBoost);
+    setCinemaPreset(prefs.cinemaPreset);
     setTrackMenuOpen(false);
     setChaptersMenuOpen(false);
     setBookmarksMenuOpen(false);
@@ -218,6 +240,62 @@ export function VideoPlayerModal({
     profileId,
     resolvePreferredSubtitle,
   ]);
+
+  const syncAudioBoost = useCallback((boost: AudioBoostLevel) => {
+    const vid = videoRef.current;
+    if (!vid) return;
+    let entry = videoGainMap.get(vid);
+    if (!entry && boost <= 1) return;
+    if (!entry && typeof window !== 'undefined') {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      try {
+        const ctx = new AudioCtx();
+        const source = ctx.createMediaElementSource(vid);
+        const gain = ctx.createGain();
+        source.connect(gain);
+        gain.connect(ctx.destination);
+        entry = { ctx, gain };
+        videoGainMap.set(vid, entry);
+      } catch {
+        return;
+      }
+    }
+    if (entry) {
+      entry.gain.gain.value = boost;
+      if (entry.ctx.state === 'suspended') {
+        void entry.ctx.resume().catch(() => {});
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    syncAudioBoost(audioBoost);
+  }, [audioBoost, streamUrl, syncAudioBoost]);
+
+  // Fetch timed WebVTT cues when a subtitle track is active
+  useEffect(() => {
+    if (selectedSubtitleCode === 'off') {
+      setSubtitleCues([]);
+      return;
+    }
+    let active = true;
+    const qs = episode ? `?format=json&episodeId=${encodeURIComponent(episode.id)}` : '?format=json';
+    apiRequest<MediaSubtitlesResponse>(
+      `/api/media/${encodeURIComponent(item.id)}/subtitles/${encodeURIComponent(selectedSubtitleCode)}${qs}`
+    )
+      .then((res) => {
+        if (active) setSubtitleCues(Array.isArray(res.cues) ? res.cues : []);
+      })
+      .catch(() => {
+        if (active) setSubtitleCues([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [episode, item.id, selectedSubtitleCode]);
 
   // Fetch chapters for current film/episode
   useEffect(() => {
@@ -295,6 +373,16 @@ export function VideoPlayerModal({
         play: () => onPlayEpisode(item, nextEpisode),
       };
     }
+    if (queueItems && typeof queueIndex === 'number' && queueIndex + 1 < queueItems.length && onPlayQueueItem) {
+      const queuedNext = queueItems[queueIndex + 1];
+      return {
+        kind: 'title',
+        title: queuedNext.title,
+        meta: `Queue ${queueIndex + 2}/${queueItems.length}${queueLabel ? ` · ${queueLabel}` : ''} · ${queuedNext.durationLabel}`,
+        imageUrl: queuedNext.backdropUrl,
+        play: () => onPlayQueueItem(queueIndex + 1),
+      };
+    }
     if (nextItem && onPlayNext) {
       return {
         kind: 'title',
@@ -305,7 +393,7 @@ export function VideoPlayerModal({
       };
     }
     return null;
-  }, [episode, item, nextEpisode, nextItem, onPlayEpisode, onPlayNext]);
+  }, [episode, item, nextEpisode, nextItem, onPlayEpisode, onPlayNext, onPlayQueueItem, queueIndex, queueItems, queueLabel]);
 
   useEffect(() => {
     if (upNextCountdown === null || !upNextTarget) return;
@@ -336,36 +424,13 @@ export function VideoPlayerModal({
   const activeChapter = useMemo(() => findActiveChapter(chapters, currentTime), [chapters, currentTime]);
 
   const activeSubtitleCue = useMemo(() => {
-    if (!activeSubtitleTrack) return '';
-    const langTag = activeSubtitleTrack.code.split('-')[0].toUpperCase();
-    const isClosedCaptions = activeSubtitleTrack.code.endsWith('-cc');
-    const sourceSynopsis = episode?.synopsis || item.synopsis;
-    const segments = [
-      isClosedCaptions ? `[Atmospheric cinema score swells]` : item.tagline,
-      episode ? `${episode.title} — S${episode.seasonNumber} E${episode.episodeNumber}` : item.tagline,
-      sourceSynopsis.split('. ')[0]?.trim() + '.',
-      isClosedCaptions
-        ? `[${item.director} — ${activeAudioTrack?.label ?? 'Original Audio'}]`
-        : `${item.title} · ${item.year}`,
-    ];
-    const index = Math.min(
-      segments.length - 1,
-      Math.floor((currentTime / Math.max(duration, 1)) * segments.length)
+    if (!activeSubtitleTrack || subtitleCues.length === 0) return '';
+    const matching = subtitleCues.filter(
+      (cue) => currentTime >= cue.startSec && currentTime <= cue.endSec
     );
-    const text = segments[index] || item.tagline;
-    return isClosedCaptions ? text : `[${langTag}] ${text}`;
-  }, [
-    activeAudioTrack?.label,
-    activeSubtitleTrack,
-    currentTime,
-    duration,
-    episode,
-    item.director,
-    item.synopsis,
-    item.tagline,
-    item.title,
-    item.year,
-  ]);
+    if (matching.length === 0) return '';
+    return matching.map((c) => c.text).join('\n');
+  }, [activeSubtitleTrack, currentTime, subtitleCues]);
 
   const recapEndSec = episode ? (episode.recapEndSec ?? null) : (item.recapEndSec ?? null);
   const introStartSec = episode
@@ -982,6 +1047,18 @@ export function VideoPlayerModal({
         </button>
 
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+          {queueItems && typeof queueIndex === 'number' && queueItems.length > 1 && (
+            <div className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#E50914]/20 border border-[#E50914]/45 text-xs font-medium text-white whitespace-nowrap">
+              <ListVideo className="w-3.5 h-3.5 text-[#E50914]" />
+              <span className="font-mono-code tabular-nums">
+                Queue {queueIndex + 1}/{queueItems.length}
+              </span>
+              {queueLabel && (
+                <span className="text-[#D1D5DB] truncate max-w-[140px]">· {queueLabel}</span>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -1074,7 +1151,8 @@ export function VideoPlayerModal({
               autoPlay={!dailyLimitReached}
               controlsList="nodownload"
               onContextMenu={(e) => e.preventDefault()}
-              className="w-full h-full object-contain"
+              className="w-full h-full object-contain transition-[filter] duration-300"
+              style={{ filter: getCinemaPresetFilter(cinemaPreset) }}
               onLoadedMetadata={(e) => {
                 const vid = e.currentTarget;
                 if (vid.duration && Number.isFinite(vid.duration)) setDuration(vid.duration);
@@ -1084,6 +1162,7 @@ export function VideoPlayerModal({
                 vid.volume = volume;
                 vid.muted = muted;
                 vid.playbackRate = playbackRate;
+                syncAudioBoost(audioBoost);
               }}
               onLoadedData={() => updateAmbientSample()}
               onSeeked={() => updateAmbientSample()}
@@ -1097,6 +1176,7 @@ export function VideoPlayerModal({
                 setUpNextCountdown(null);
                 scheduleHideControls();
                 updateAmbientSample();
+                syncAudioBoost(audioBoost);
               }}
               onPause={() => {
                 setPlaying(false);
@@ -1116,7 +1196,19 @@ export function VideoPlayerModal({
                 if (autoPlayNext && upNextTarget) setUpNextCountdown(10);
               }}
               onError={() => setStreamError('Stream license expired or unauthorized for this profile.')}
-            />
+            >
+              {activeSubtitleTrack && (
+                <track
+                  key={`${item.id}-${episode?.id ?? 'main'}-${activeSubtitleTrack.code}`}
+                  kind="subtitles"
+                  src={`/api/media/${encodeURIComponent(item.id)}/subtitles/${encodeURIComponent(activeSubtitleTrack.code)}${
+                    episode ? `?episodeId=${encodeURIComponent(episode.id)}` : ''
+                  }`}
+                  srcLang={activeSubtitleTrack.code.split('-')[0] || 'en'}
+                  label={activeSubtitleTrack.label}
+                />
+              )}
+            </video>
           </div>
         ) : !streamError && !dailyLimitReached ? (
           <div className="text-xs text-[#9CA3AF]">Verifying stream license...</div>
@@ -1146,7 +1238,7 @@ export function VideoPlayerModal({
           </div>
         )}
 
-        {/* Active Subtitle Caption Display (with user-customized size & background opacity) */}
+        {/* Active Subtitle Caption Display (real timed WebVTT cues + user-customized size & opacity) */}
         {activeSubtitleTrack && activeSubtitleCue && !streamError && (
           <div
             aria-live="polite"
@@ -1155,7 +1247,7 @@ export function VideoPlayerModal({
             }`}
           >
             <div
-              className={`max-w-3xl rounded-md px-4 py-1.5 text-center font-medium text-white shadow-lg border ${getCaptionSizeClass(
+              className={`max-w-3xl whitespace-pre-line rounded-md px-4 py-1.5 text-center font-medium text-white shadow-lg border ${getCaptionSizeClass(
                 captionStyle.size
               )} ${getCaptionBgClass(captionStyle.bgOpacity)}`}
             >
@@ -1249,9 +1341,11 @@ export function VideoPlayerModal({
 
       <PlayerControlsBar
         visible={controlsVisible}
+        streamUrl={streamUrl}
         playing={playing}
         muted={muted}
         volume={volume}
+        audioBoost={audioBoost}
         currentTime={currentTime}
         duration={duration}
         playbackRate={playbackRate}
@@ -1307,6 +1401,8 @@ export function VideoPlayerModal({
               activeAudioCode={activeAudioTrack?.code ?? 'en'}
               selectedSubtitleCode={selectedSubtitleCode}
               captionStyle={captionStyle}
+              audioBoost={audioBoost}
+              cinemaPreset={cinemaPreset}
               autoPlayNext={autoPlayNext}
               ambientGlow={ambientGlow}
               onToggleAutoPlayNext={() => {
@@ -1335,6 +1431,15 @@ export function VideoPlayerModal({
               }}
               onChangeCaptionStyle={(next) => {
                 setCaptionStyle(next);
+                scheduleHideControls();
+              }}
+              onChangeAudioBoost={(next) => {
+                setAudioBoost(next);
+                syncAudioBoost(next);
+                scheduleHideControls();
+              }}
+              onChangeCinemaPreset={(next) => {
+                setCinemaPreset(next);
                 scheduleHideControls();
               }}
               onClose={() => setTrackMenuOpen(false)}

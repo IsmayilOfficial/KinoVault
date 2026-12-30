@@ -2707,4 +2707,506 @@ final class CatalogController
         }
         return ['ok' => true, 'status' => 200];
     }
+
+    private static function formatVttTimestamp(float $seconds): string
+    {
+        $msTotal = max(0, (int)round($seconds * 1000));
+        $h = intdiv($msTotal, 3600000);
+        $m = intdiv($msTotal % 3600000, 60000);
+        $s = intdiv($msTotal % 60000, 1000);
+        $ms = $msTotal % 1000;
+        return sprintf('%02d:%02d:%02d.%03d', $h, $m, $s, $ms);
+    }
+
+    private static function parseTimestampToSeconds(string $raw): ?float
+    {
+        $clean = str_replace(',', '.', trim($raw));
+        $parts = explode(':', $clean);
+        if (count($parts) === 3) {
+            $h = (float)$parts[0];
+            $m = (float)$parts[1];
+            $s = (float)$parts[2];
+            return $h * 3600 + $m * 60 + $s;
+        }
+        if (count($parts) === 2) {
+            $m = (float)$parts[0];
+            $s = (float)$parts[1];
+            return $m * 60 + $s;
+        }
+        return null;
+    }
+
+    public static function parseWebVttCues(string $vtt): array
+    {
+        $normalized = str_replace(["\r\n", "\r"], "\n", preg_replace('/^\xEF\xBB\xBF/', '', $vtt) ?? $vtt);
+        $blocks = preg_split("/\n{2,}/", $normalized) ?: [];
+        $cues = [];
+        foreach ($blocks as $block) {
+            $lines = array_values(array_filter(array_map('trim', explode("\n", trim($block))), static fn($l) => $l !== ''));
+            if (empty($lines)) {
+                continue;
+            }
+            if (preg_match('/^(WEBVTT|NOTE|STYLE|REGION)\b/i', $lines[0])) {
+                continue;
+            }
+            $timingIdx = -1;
+            foreach ($lines as $i => $line) {
+                if (str_contains($line, '-->')) {
+                    $timingIdx = $i;
+                    break;
+                }
+            }
+            if ($timingIdx === -1) {
+                continue;
+            }
+            [$startRaw, $endRawWithPos] = explode('-->', $lines[$timingIdx], 2);
+            $endRaw = preg_split('/\s+/', trim($endRawWithPos))[0] ?? '';
+            $startSec = self::parseTimestampToSeconds($startRaw);
+            $endSec = self::parseTimestampToSeconds($endRaw);
+            if ($startSec === null || $endSec === null || $endSec <= $startSec) {
+                continue;
+            }
+            $text = trim(strip_tags(implode("\n", array_slice($lines, $timingIdx + 1))));
+            if ($text !== '') {
+                $cues[] = [
+                    'start_sec' => round($startSec, 3),
+                    'end_sec' => round($endSec, 3),
+                    'text' => $text,
+                ];
+            }
+        }
+        usort($cues, static fn(array $a, array $b): int => $a['start_sec'] <=> $b['start_sec']);
+        return $cues;
+    }
+
+    public static function convertSrtOrVttToWebVtt(string $rawInput): array
+    {
+        $normalized = str_replace(["\r\n", "\r"], "\n", preg_replace('/^\xEF\xBB\xBF/', '', $rawInput) ?? $rawInput);
+        $blocks = preg_split("/\n{2,}/", $normalized) ?: [];
+        $parsed = [];
+        foreach ($blocks as $block) {
+            $lines = array_values(array_filter(array_map('trim', explode("\n", trim($block))), static fn($l) => $l !== ''));
+            if (empty($lines) || preg_match('/^(WEBVTT|NOTE|STYLE|REGION)\b/i', $lines[0])) {
+                continue;
+            }
+            $timingIdx = -1;
+            foreach ($lines as $i => $line) {
+                if (str_contains($line, '-->')) {
+                    $timingIdx = $i;
+                    break;
+                }
+            }
+            if ($timingIdx === -1) {
+                continue;
+            }
+            [$startRaw, $endRawWithPos] = explode('-->', $lines[$timingIdx], 2);
+            $endRaw = preg_split('/\s+/', trim($endRawWithPos))[0] ?? '';
+            $startSec = self::parseTimestampToSeconds($startRaw);
+            $endSec = self::parseTimestampToSeconds($endRaw);
+            if ($startSec === null || $endSec === null || $endSec <= $startSec) {
+                continue;
+            }
+            $text = trim(strip_tags(implode("\n", array_slice($lines, $timingIdx + 1))));
+            if ($text !== '') {
+                $parsed[] = [
+                    'start_sec' => $startSec,
+                    'end_sec' => $endSec,
+                    'text' => $text,
+                ];
+            }
+        }
+        $linesOut = ['WEBVTT', ''];
+        foreach ($parsed as $idx => $cue) {
+            $linesOut[] = (string)($idx + 1);
+            $linesOut[] = self::formatVttTimestamp((float)$cue['start_sec']) . ' --> ' . self::formatVttTimestamp((float)$cue['end_sec']);
+            $linesOut[] = $cue['text'];
+            $linesOut[] = '';
+        }
+        return [
+            'vtt' => implode("\n", $linesOut),
+            'cues' => array_map(
+                static fn(array $c): array => [
+                    'start_sec' => round((float)$c['start_sec'], 3),
+                    'end_sec' => round((float)$c['end_sec'], 3),
+                    'text' => $c['text'],
+                ],
+                $parsed
+            ),
+        ];
+    }
+
+    public static function buildDefaultVtt(array $media, ?array $episode, string $code): string
+    {
+        $cleanCode = strtolower(trim($code));
+        $langTag = strtoupper(explode('-', $cleanCode)[0] ?: 'EN');
+        $isCc = str_ends_with($cleanCode, '-cc');
+        $dur = max(12.0, (float)($episode['duration_seconds'] ?? $media['duration_seconds'] ?? 24));
+        $synopsisText = (string)($episode['synopsis'] ?? $media['synopsis'] ?? '');
+        $firstSentence = trim(explode('. ', $synopsisText)[0] ?? '');
+        if ($firstSentence !== '' && !str_ends_with($firstSentence, '.')) {
+            $firstSentence .= '.';
+        }
+        $segments = [
+            $isCc ? '[Atmospheric cinema score swells]' : ((string)($media['tagline'] ?? $media['title'])),
+            $episode
+                ? ($episode['title'] . ' — S' . $episode['season_number'] . ' E' . $episode['episode_number'])
+                : (string)($media['tagline'] ?? $media['title']),
+            $firstSentence !== '' ? $firstSentence : (string)$media['title'],
+            $isCc
+                ? ('[' . ($media['director'] ?? 'In-House Studio') . ' — Original Audio]')
+                : ($media['title'] . ' · ' . ($media['release_year'] ?? '')),
+        ];
+        $slice = $dur / count($segments);
+        $out = ['WEBVTT', ''];
+        foreach ($segments as $i => $seg) {
+            $line = $isCc ? $seg : "[{$langTag}] {$seg}";
+            $start = $i * $slice;
+            $end = min($dur, ($i + 1) * $slice - 0.15);
+            if ($end <= $start) {
+                $end = $start + 2.0;
+            }
+            $out[] = (string)($i + 1);
+            $out[] = self::formatVttTimestamp($start) . ' --> ' . self::formatVttTimestamp($end);
+            $out[] = $line;
+            $out[] = '';
+        }
+        return implode("\n", $out);
+    }
+
+    public static function getSubtitleTrack(string $userId, array $profile, string $mediaId, string $code, ?string $episodeId = null): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+        $cleanCode = strtolower(trim($code));
+        if (!preg_match('/^[a-z0-9-]{2,20}$/', $cleanCode)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Invalid subtitle language code.'];
+        }
+
+        $pdo = Database::connection();
+        $cleanEp = ($episodeId !== null && trim($episodeId) !== '') ? trim($episodeId) : null;
+        $epRow = null;
+        if ($cleanEp !== null) {
+            $epStmt = $pdo->prepare('SELECT * FROM media_episodes WHERE id = ? AND media_id = ? LIMIT 1');
+            $epStmt->execute([$cleanEp, $mediaId]);
+            $epRow = $epStmt->fetch() ?: null;
+            if (!$epRow) {
+                return ['ok' => false, 'status' => 404, 'error' => 'Episode not found.'];
+            }
+            $subStmt = $pdo->prepare(
+                'SELECT * FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id = ? AND code = ? LIMIT 1'
+            );
+            $subStmt->execute([$userId, $mediaId, $cleanEp, $cleanCode]);
+        } else {
+            $subStmt = $pdo->prepare(
+                'SELECT * FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id IS NULL AND code = ? LIMIT 1'
+            );
+            $subStmt->execute([$userId, $mediaId, $cleanCode]);
+        }
+        $custom = $subStmt->fetch() ?: null;
+        $tracks = self::resolveMediaTracks($media)['subtitle_tracks'];
+        $label = $custom['label'] ?? $cleanCode;
+        foreach ($tracks as $t) {
+            if (($t['code'] ?? '') === $cleanCode && empty($custom['label'])) {
+                $label = (string)$t['label'];
+                break;
+            }
+        }
+        $vtt = $custom ? (string)$custom['vtt_content'] : self::buildDefaultVtt($media, $epRow, $cleanCode);
+        return [
+            'ok' => true,
+            'status' => 200,
+            'media_id' => $mediaId,
+            'episode_id' => $cleanEp,
+            'code' => $cleanCode,
+            'label' => $label,
+            'is_custom' => $custom !== null,
+            'vtt' => $vtt,
+            'cues' => self::parseWebVttCues($vtt),
+        ];
+    }
+
+    public static function listAdminSubtitles(string $userId, array $profile, string $mediaId, ?string $episodeId = null): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        $pdo = Database::connection();
+        $cleanEp = ($episodeId !== null && trim($episodeId) !== '') ? trim($episodeId) : null;
+        if ($cleanEp !== null) {
+            $stmt = $pdo->prepare(
+                'SELECT id, code, label, vtt_content, updated_at FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id = ? ORDER BY code ASC'
+            );
+            $stmt->execute([$userId, $mediaId, $cleanEp]);
+        } else {
+            $stmt = $pdo->prepare(
+                'SELECT id, code, label, vtt_content, updated_at FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id IS NULL ORDER BY code ASC'
+            );
+            $stmt->execute([$userId, $mediaId]);
+        }
+        $rows = $stmt->fetchAll() ?: [];
+        $tracks = array_map(
+            static fn(array $r): array => [
+                'id' => (string)$r['id'],
+                'code' => (string)$r['code'],
+                'label' => (string)$r['label'],
+                'vtt' => (string)$r['vtt_content'],
+                'cue_count' => count(self::parseWebVttCues((string)$r['vtt_content'])),
+                'updated_at' => (string)$r['updated_at'],
+            ],
+            $rows
+        );
+        return [
+            'ok' => true,
+            'status' => 200,
+            'media_id' => $mediaId,
+            'episode_id' => $cleanEp,
+            'tracks' => $tracks,
+        ];
+    }
+
+    public static function saveSubtitleTrack(string $userId, array $profile, string $mediaId, string $code, array $input): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        $cleanCode = strtolower(trim($code));
+        if (!preg_match('/^[a-z0-9-]{2,20}$/', $cleanCode)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Invalid subtitle language code.'];
+        }
+        $rawContent = (string)($input['content'] ?? '');
+        $converted = self::convertSrtOrVttToWebVtt($rawContent);
+        if (empty($converted['cues'])) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Provide valid WebVTT or SRT subtitle cues with timestamps.'];
+        }
+
+        $pdo = Database::connection();
+        $cleanEp = isset($input['episode_id']) && trim((string)$input['episode_id']) !== '' ? trim((string)$input['episode_id']) : null;
+        if ($cleanEp !== null) {
+            $epStmt = $pdo->prepare('SELECT id FROM media_episodes WHERE id = ? AND media_id = ? LIMIT 1');
+            $epStmt->execute([$cleanEp, $mediaId]);
+            if (!$epStmt->fetchColumn()) {
+                return ['ok' => false, 'status' => 404, 'error' => 'Episode not found.'];
+            }
+        }
+        $label = mb_substr(trim(strip_tags((string)($input['label'] ?? ''))) ?: strtoupper($cleanCode), 0, 48);
+
+        if ($cleanEp !== null) {
+            $pdo->prepare('DELETE FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id = ? AND code = ?')
+                ->execute([$userId, $mediaId, $cleanEp, $cleanCode]);
+        } else {
+            $pdo->prepare('DELETE FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id IS NULL AND code = ?')
+                ->execute([$userId, $mediaId, $cleanCode]);
+        }
+
+        $id = 'sub-' . bin2hex(random_bytes(8));
+        $pdo->prepare(
+            'INSERT INTO media_subtitles (id, user_id, media_id, episode_id, code, label, vtt_content)
+             VALUES (?, ?, ?, ?, ?, ?, ?)'
+        )->execute([$id, $userId, $mediaId, $cleanEp, $cleanCode, $label, $converted['vtt']]);
+
+        self::recordMediaActivity(
+            $pdo,
+            $userId,
+            (string)($profile['name'] ?? 'Admin'),
+            'updated',
+            $mediaId,
+            (string)$media['title'],
+            "Uploaded {$label} ({$cleanCode}) subtitle track for \"{$media['title']}\".",
+            [['field' => 'subtitle_track', 'label' => 'Subtitle Track', 'previousValue' => 'Default', 'nextValue' => "{$label} (" . count($converted['cues']) . ' cues)']],
+            false,
+            null,
+            null
+        );
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'track' => [
+                'id' => $id,
+                'code' => $cleanCode,
+                'label' => $label,
+                'cue_count' => count($converted['cues']),
+                'vtt' => $converted['vtt'],
+            ],
+        ];
+    }
+
+    public static function deleteSubtitleTrack(string $userId, array $profile, string $mediaId, string $code, ?string $episodeId = null): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $cleanCode = strtolower(trim($code));
+        $cleanEp = ($episodeId !== null && trim($episodeId) !== '') ? trim($episodeId) : null;
+        $pdo = Database::connection();
+        if ($cleanEp !== null) {
+            $pdo->prepare('DELETE FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id = ? AND code = ?')
+                ->execute([$userId, $mediaId, $cleanEp, $cleanCode]);
+        } else {
+            $pdo->prepare('DELETE FROM media_subtitles WHERE user_id = ? AND media_id = ? AND episode_id IS NULL AND code = ?')
+                ->execute([$userId, $mediaId, $cleanCode]);
+        }
+        return ['ok' => true, 'status' => 200];
+    }
+
+    public static function findMovieNightMatches(string $userId, array $activeProfile, array $requestedProfileIds = []): array
+    {
+        $allProfiles = ProfileController::listHouseholdProfiles($userId);
+        $byId = [];
+        foreach ($allProfiles as $p) {
+            $byId[(string)$p['id']] = $p;
+        }
+        $selectedProfiles = [];
+        foreach ($requestedProfileIds as $pid) {
+            if (is_string($pid) && isset($byId[$pid])) {
+                $selectedProfiles[$pid] = $byId[$pid];
+            }
+        }
+        if (empty($selectedProfiles)) {
+            $selectedProfiles = $byId;
+        }
+        $selectedList = array_values($selectedProfiles);
+        $selIds = array_map(static fn(array $p): string => (string)$p['id'], $selectedList);
+        if (empty($selIds)) {
+            return [
+                'ok' => true,
+                'status' => 200,
+                'strictest_max_rating' => (string)$activeProfile['max_rating'],
+                'selected_profiles' => [],
+                'matches' => [],
+            ];
+        }
+
+        // Strictest maturity ceiling across selected profiles
+        $strictestRating = 'R';
+        $strictestLevel = Security::MATURITY_ORDER['R'];
+        foreach ($selectedList as $sp) {
+            $lvl = Security::MATURITY_ORDER[(string)$sp['max_rating']] ?? 0;
+            if ($lvl < $strictestLevel) {
+                $strictestLevel = $lvl;
+                $strictestRating = (string)$sp['max_rating'];
+            }
+        }
+
+        $pdo = Database::connection();
+        $ph = implode(',', array_fill(0, count($selIds), '?'));
+        $favStmt = $pdo->prepare("SELECT profile_id, media_id FROM favorites WHERE profile_id IN ({$ph})");
+        $favStmt->execute($selIds);
+        $favSet = [];
+        foreach ($favStmt->fetchAll() ?: [] as $r) {
+            $favSet[$r['profile_id'] . ':' . $r['media_id']] = true;
+        }
+
+        $wlStmt = $pdo->prepare("SELECT profile_id, media_id FROM watchlist WHERE profile_id IN ({$ph})");
+        $wlStmt->execute($selIds);
+        $wlSet = [];
+        foreach ($wlStmt->fetchAll() ?: [] as $r) {
+            $wlSet[$r['profile_id'] . ':' . $r['media_id']] = true;
+        }
+
+        $ratStmt = $pdo->prepare("SELECT profile_id, media_id, rating FROM media_ratings WHERE user_id = ? AND profile_id IN ({$ph})");
+        $ratStmt->execute(array_merge([$userId], $selIds));
+        $ratMap = [];
+        foreach ($ratStmt->fetchAll() ?: [] as $r) {
+            $ratMap[$r['profile_id'] . ':' . $r['media_id']] = (int)$r['rating'];
+        }
+
+        $itemsStmt = $pdo->query(
+            'SELECT m.*, GROUP_CONCAT(DISTINCT g.name) AS genres_csv
+             FROM media_items m
+             LEFT JOIN media_genres mg ON mg.media_id = m.id
+             LEFT JOIN genres g ON g.id = mg.genre_id
+             WHERE m.is_upcoming = 0
+             GROUP BY m.id'
+        );
+        $allMedia = $itemsStmt ? ($itemsStmt->fetchAll() ?: []) : [];
+
+        $matches = [];
+        foreach ($allMedia as $media) {
+            $genres = array_values(array_filter(explode(',', (string)($media['genres_csv'] ?? ''))));
+            $mediaForCheck = array_merge($media, ['genres' => $genres]);
+            $blockedAnywhere = false;
+            foreach ($selectedList as $sp) {
+                if (ProfileController::isMediaBlockedForProfile($sp, $mediaForCheck)) {
+                    $blockedAnywhere = true;
+                    break;
+                }
+            }
+            if ($blockedAnywhere) {
+                continue;
+            }
+
+            $score = 0;
+            $reasons = [];
+            $matchedProfiles = 0;
+            foreach ($selectedList as $sp) {
+                $pid = (string)$sp['id'];
+                $key = $pid . ':' . $media['id'];
+                $pScore = 0;
+                if (isset($favSet[$key])) {
+                    $pScore += 4;
+                    $reasons[] = ['profile_id' => $pid, 'profile_name' => $sp['name'], 'reason' => 'Favorited'];
+                } elseif (isset($wlSet[$key])) {
+                    $pScore += 3;
+                    $reasons[] = ['profile_id' => $pid, 'profile_name' => $sp['name'], 'reason' => 'In Watchlist'];
+                } elseif (($ratMap[$key] ?? 0) >= 4) {
+                    $pScore += 3;
+                    $reasons[] = ['profile_id' => $pid, 'profile_name' => $sp['name'], 'reason' => 'Rated ' . $ratMap[$key] . '★'];
+                }
+                if ($pScore > 0) {
+                    $matchedProfiles++;
+                    $score += $pScore;
+                }
+            }
+            $score += (int)round(((int)($media['popularity_score'] ?? 50)) / 35);
+            if (!empty($media['is_featured'])) {
+                $score += 1;
+            }
+            $matches[] = [
+                'media' => $media,
+                'score' => $score,
+                'matched_profile_count' => $matchedProfiles,
+                'everyone_compatible' => true,
+                'reasons' => $reasons,
+            ];
+        }
+
+        usort(
+            $matches,
+            static fn(array $a, array $b): int =>
+                ($b['matched_profile_count'] <=> $a['matched_profile_count'])
+                ?: ($b['score'] <=> $a['score'])
+                ?: ((int)$b['media']['popularity_score'] <=> (int)$a['media']['popularity_score'])
+        );
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'strictest_max_rating' => $strictestRating,
+            'selected_profiles' => array_map(
+                static fn(array $sp): array => [
+                    'id' => $sp['id'],
+                    'name' => $sp['name'],
+                    'is_kids' => (bool)$sp['is_kids'],
+                    'max_rating' => $sp['max_rating'],
+                ],
+                $selectedList
+            ),
+            'matches' => array_slice($matches, 0, 12),
+        ];
+    }
 }
+

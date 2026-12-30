@@ -1,23 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Lock, Shuffle, Sparkles, X } from 'lucide-react';
 import { AdminStudioView } from './components/AdminStudioView';
+import { AppModals, type QuickSwitchPromptState } from './components/AppModals';
 import { AuthGate } from './components/AuthGate';
 import { type SavedBrowseFilter } from './components/BrowseSavedBar';
 import { BROWSE_PAGE_SIZE, BrowseView } from './components/BrowseView';
-import { CinemaRow } from './components/CinemaRow';
-import { CommandPaletteModal } from './components/CommandPaletteModal';
-import { HeroBanner } from './components/HeroBanner';
-import { MobileBottomNav } from './components/MobileBottomNav';
+import { HomeView, MOOD_COLLECTIONS } from './components/HomeView';
 import { MyListView, type MyListTab } from './components/MyListView';
 import { Navbar, type BrowsePreset, type NavSection } from './components/Navbar';
-import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { ProfileGate } from './components/ProfileGate';
 import { ProfileHistoryView } from './components/ProfileHistoryView';
 import { SecurityCenterView } from './components/SecurityCenterView';
-import { SupportIssuesModal } from './components/SupportIssuesModal';
-import { TitleDetailModal } from './components/TitleDetailModal';
 import { useToast } from './components/ToastContainer';
-import { VideoPlayerModal } from './components/VideoPlayerModal';
 import { ApiError, apiRequest, setCsrfToken, setSessionToken } from './lib/api';
 import type {
   AccountInfo,
@@ -36,46 +29,6 @@ import type {
   UserIssuesResponse,
   UserProfile,
 } from './types';
-
-interface MoodPreset {
-  id: string;
-  label: string;
-  tagline: string;
-  genres: string[];
-}
-
-const MOOD_COLLECTIONS: MoodPreset[] = [
-  {
-    id: 'noir',
-    label: 'Late Night Noir',
-    tagline: 'Shadowy investigations, moral tension & slow-burn suspense',
-    genres: ['Thriller & Noir'],
-  },
-  {
-    id: 'cosmic',
-    label: 'Cosmic Tension',
-    tagline: 'Orbital mysteries, speculative futures & high-concept sci-fi',
-    genres: ['Sci-Fi'],
-  },
-  {
-    id: 'family',
-    label: 'Family Matinee',
-    tagline: 'Heartfelt animated worlds & stories the whole household shares',
-    genres: ['Family', 'Animation'],
-  },
-  {
-    id: 'docs',
-    label: 'True Worlds',
-    tagline: 'Expeditions, deep-sea frontiers & real-world cinema',
-    genres: ['Documentary'],
-  },
-  {
-    id: 'drama',
-    label: 'Prestige Drama',
-    tagline: 'Character-driven cinema & acclaimed limited arcs',
-    genres: ['Drama'],
-  },
-];
 
 export default function App() {
   const { showToast } = useToast();
@@ -117,6 +70,9 @@ export default function App() {
   const [playingEpisode, setPlayingEpisode] = useState<EpisodeItem | null>(null);
   const [playingEpisodes, setPlayingEpisodes] = useState<EpisodeItem[]>([]);
   const [playingInitialPos, setPlayingInitialPos] = useState<number | null>(null);
+  const [playingQueue, setPlayingQueue] = useState<MediaItem[]>([]);
+  const [playingQueueIndex, setPlayingQueueIndex] = useState(0);
+  const [playingQueueLabel, setPlayingQueueLabel] = useState<string | null>(null);
   const [supportModalState, setSupportModalState] = useState<{
     open: boolean;
     preselectedMedia: MediaItem | null;
@@ -156,6 +112,7 @@ export default function App() {
   const [kidsExitPinInput, setKidsExitPinInput] = useState('');
   const [kidsExitPinError, setKidsExitPinError] = useState('');
   const [kidsExitUnlocking, setKidsExitUnlocking] = useState(false);
+  const [quickSwitchPrompt, setQuickSwitchPrompt] = useState<QuickSwitchPromptState | null>(null);
 
   const browseGridRef = useRef<HTMLDivElement>(null);
   const browseSearchInputRef = useRef<HTMLInputElement>(null);
@@ -602,6 +559,9 @@ export default function App() {
     setPlayingEpisode(null);
     setPlayingEpisodes([]);
     setPlayingInitialPos(null);
+    setPlayingQueue([]);
+    setPlayingQueueIndex(0);
+    setPlayingQueueLabel(null);
     setDetailItem(null);
     setSupportModalState({ open: false, preselectedMedia: null });
     setNotificationsOpen(false);
@@ -640,6 +600,113 @@ export default function App() {
     } finally {
       setKidsExitUnlocking(false);
     }
+  }
+
+  async function executeQuickSelect(
+    targetProfile: UserProfile,
+    pins?: { pin?: string; kidsExitPin?: string }
+  ): Promise<{ ok: boolean; error?: string; needsKidsExitPin?: boolean; needsProfilePin?: boolean }> {
+    try {
+      const res = await apiRequest<{ ok: boolean; profile: UserProfile }>(
+        `/api/profiles/${encodeURIComponent(targetProfile.id)}/select`,
+        {
+          method: 'POST',
+          body: {
+            ...(pins?.pin ? { pin: pins.pin } : {}),
+            ...(pins?.kidsExitPin ? { kidsExitPin: pins.kidsExitPin } : {}),
+          },
+        }
+      );
+      setActiveProfile(res.profile);
+      setPlayingItem(null);
+      setPlayingEpisode(null);
+      setPlayingEpisodes([]);
+      setPlayingInitialPos(null);
+      setPlayingQueue([]);
+      setPlayingQueueIndex(0);
+      setPlayingQueueLabel(null);
+      setDetailItem(null);
+      setNotificationsOpen(false);
+      setCommandPaletteOpen(false);
+      if (section === 'admin' && (!res.profile.isPrimary || res.profile.isKids)) {
+        setSection('home');
+      } else if (section === 'security' && res.profile.isKids) {
+        setSection('home');
+      }
+      showToast(`Switched to ${res.profile.name}.`, 'success');
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof ApiError) {
+        const data = (err as ApiError & { data?: { kidsExitPinRequired?: boolean; pinRequired?: boolean } }).data;
+        return {
+          ok: false,
+          error: err.message,
+          needsKidsExitPin: Boolean(data?.kidsExitPinRequired || /kids/i.test(err.message)),
+          needsProfilePin: Boolean(data?.pinRequired || /profile pin/i.test(err.message)),
+        };
+      }
+      return { ok: false, error: 'Unable to switch profile.' };
+    }
+  }
+
+  function handleQuickSelectProfile(targetProfile: UserProfile) {
+    if (!activeProfile || targetProfile.id === activeProfile.id) return;
+    const needsKidsExitPin = Boolean(activeProfile.isKids && activeProfile.kidsExitPinRequired);
+    const needsProfilePin = Boolean(targetProfile.hasPin);
+    if (needsKidsExitPin || needsProfilePin) {
+      setQuickSwitchPrompt({
+        targetProfile,
+        needsKidsExitPin,
+        needsProfilePin,
+        kidsPinInput: '',
+        profilePinInput: '',
+        error: '',
+        busy: false,
+      });
+      return;
+    }
+    void executeQuickSelect(targetProfile).then((result) => {
+      if (!result.ok) {
+        if (result.needsKidsExitPin || result.needsProfilePin) {
+          setQuickSwitchPrompt({
+            targetProfile,
+            needsKidsExitPin: Boolean(result.needsKidsExitPin),
+            needsProfilePin: Boolean(result.needsProfilePin),
+            kidsPinInput: '',
+            profilePinInput: '',
+            error: result.error ?? '',
+            busy: false,
+          });
+        } else {
+          showToast(result.error ?? 'Unable to switch profile.', 'error');
+        }
+      }
+    });
+  }
+
+  async function handleSubmitQuickSwitchPrompt(e: FormEvent) {
+    e.preventDefault();
+    if (!quickSwitchPrompt) return;
+    setQuickSwitchPrompt({ ...quickSwitchPrompt, busy: true, error: '' });
+    const result = await executeQuickSelect(quickSwitchPrompt.targetProfile, {
+      pin: quickSwitchPrompt.needsProfilePin ? quickSwitchPrompt.profilePinInput.trim() : undefined,
+      kidsExitPin: quickSwitchPrompt.needsKidsExitPin ? quickSwitchPrompt.kidsPinInput.trim() : undefined,
+    });
+    if (result.ok) {
+      setQuickSwitchPrompt(null);
+      return;
+    }
+    setQuickSwitchPrompt((prev) =>
+      prev
+        ? {
+            ...prev,
+            busy: false,
+            error: result.error ?? 'Unable to switch profile.',
+            needsKidsExitPin: prev.needsKidsExitPin || Boolean(result.needsKidsExitPin),
+            needsProfilePin: prev.needsProfilePin || Boolean(result.needsProfilePin),
+          }
+        : null
+    );
   }
 
   async function handleToggleReminder(item: MediaItem) {
@@ -823,20 +890,13 @@ export default function App() {
       (activeProfile.dailyWatchSeconds ?? 0) >= activeProfile.dailyLimitMinutes * 60
   );
 
-  const handlePlayMedia = useCallback(
+  const launchPlayer = useCallback(
     (
       item: MediaItem,
       episode?: EpisodeItem | null,
       allEpisodes?: EpisodeItem[],
       initialPositionSeconds?: number | null
     ) => {
-      if (isProfileDailyLimitReached) {
-        showToast(
-          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
-          'error'
-        );
-        return;
-      }
       setPlayingItem(item);
       setPlayingEpisode(episode ?? null);
       setPlayingInitialPos(
@@ -861,7 +921,63 @@ export default function App() {
         }
       }
     },
-    [activeProfile?.name, isProfileDailyLimitReached, showToast]
+    []
+  );
+
+  const handlePlayMedia = useCallback(
+    (
+      item: MediaItem,
+      episode?: EpisodeItem | null,
+      allEpisodes?: EpisodeItem[],
+      initialPositionSeconds?: number | null
+    ) => {
+      if (isProfileDailyLimitReached) {
+        showToast(
+          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
+          'error'
+        );
+        return;
+      }
+      setPlayingQueue([]);
+      setPlayingQueueIndex(0);
+      setPlayingQueueLabel(null);
+      launchPlayer(item, episode, allEpisodes, initialPositionSeconds);
+    },
+    [activeProfile?.name, isProfileDailyLimitReached, launchPlayer, showToast]
+  );
+
+  const handlePlayCollection = useCallback(
+    (items: MediaItem[], startIndex = 0, label = 'Collection Queue') => {
+      if (isProfileDailyLimitReached) {
+        showToast(
+          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
+          'error'
+        );
+        return;
+      }
+      const playable = items.filter((m) => !m.isUpcoming);
+      if (playable.length === 0) {
+        showToast('No playable titles in this collection yet.', 'info');
+        return;
+      }
+      const safeIndex = Math.max(0, Math.min(playable.length - 1, startIndex));
+      setPlayingQueue(playable);
+      setPlayingQueueIndex(safeIndex);
+      setPlayingQueueLabel(label);
+      launchPlayer(playable[safeIndex]);
+      showToast(`Playing queue: ${label} (${playable.length} titles)`, 'info');
+    },
+    [activeProfile?.name, isProfileDailyLimitReached, launchPlayer, showToast]
+  );
+
+  const handlePlayQueueItem = useCallback(
+    (index: number) => {
+      const next = playingQueue[index];
+      if (!next) return;
+      setPlayingQueueIndex(index);
+      launchPlayer(next);
+    },
+    [launchPlayer, playingQueue]
   );
 
   function handleProgressUpdated(
@@ -1230,6 +1346,7 @@ export default function App() {
         }}
         onApplyBrowsePreset={handleApplyBrowsePreset}
         activeProfile={activeProfile}
+        profiles={profiles}
         searchQuery={searchQuery}
         onSearchChange={(q) => {
           setSearchQuery(q);
@@ -1237,6 +1354,7 @@ export default function App() {
           setBrowsePage(1);
         }}
         onSwitchProfile={handleSwitchProfile}
+        onQuickSelectProfile={handleQuickSelectProfile}
         onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
         onOpenNotifications={() => {
           void loadNotifications();
@@ -1380,8 +1498,10 @@ export default function App() {
           />
         ) : section === 'watchlist' ? (
           <MyListView
+            profileId={activeProfile.id}
             profileName={activeProfile.name}
             maxRating={activeProfile.maxRating}
+            profiles={profiles}
             items={myListItems}
             favoriteItems={favoriteItems}
             upcomingItems={upcomingItems}
@@ -1390,6 +1510,7 @@ export default function App() {
             tabNonce={myListTabNonce}
             highlightedCollectionId={highlightedCollectionId}
             onPlay={(item) => handlePlayMedia(item)}
+            onPlayCollection={handlePlayCollection}
             onMoreInfo={setDetailItem}
             onToggleWatchlist={handleToggleWatchlist}
             onToggleFavorite={handleToggleFavorite}
@@ -1401,197 +1522,35 @@ export default function App() {
             onExplore={() => setSection('browse')}
           />
         ) : (
-          <div className="pb-20">
-            {heroItems.length > 0 && (
-              <HeroBanner
-                items={heroItems}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onSurpriseMe={() => handleSurpriseMe()}
-              />
-            )}
-
-            <div className="max-w-[1440px] mx-auto px-6 sm:px-10 pt-2 pb-6 flex flex-wrap items-center gap-2">
-              {availableGenres.map((genre) => (
-                <button
-                  key={genre}
-                  type="button"
-                  onClick={() => {
-                    setSelectedGenre(genre);
-                    setSelectedType('all');
-                    setSection('browse');
-                  }}
-                  className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-[#12141A] hover:bg-[#1D2029] border border-white/10 text-[#D1D5DB] hover:text-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  {genre}
-                </button>
-              ))}
-            </div>
-
-            {availableMoodRows.length > 0 && selectedMoodRow && (
-              <section className="mb-6" aria-label="Curated mood and vibe collections">
-                <div className="max-w-[1440px] mx-auto px-6 sm:px-10 mb-2 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#E50914] mr-1">
-                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                      Mood &amp; Vibe
-                    </span>
-                    {availableMoodRows.map((mood) => {
-                      const active = mood.id === selectedMoodRow.id;
-                      return (
-                        <button
-                          key={mood.id}
-                          type="button"
-                          onClick={() => setActiveMoodId(mood.id)}
-                          aria-pressed={active}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-                            active
-                              ? 'bg-[#E50914] border-[#E50914] text-white'
-                              : 'bg-[#12141A] border-white/10 text-[#D1D5DB] hover:text-white hover:border-white/25'
-                          }`}
-                        >
-                          {mood.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleSurpriseMe(selectedMoodRow.items)}
-                    className="px-3 py-1.5 rounded-lg bg-[#12141A] hover:bg-[#1D2029] border border-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    <Shuffle className="w-3.5 h-3.5 text-[#E50914]" />
-                    <span>Shuffle {selectedMoodRow.label}</span>
-                  </button>
-                </div>
-
-                <CinemaRow
-                  title={selectedMoodRow.label}
-                  subtitle={selectedMoodRow.tagline}
-                  items={selectedMoodRow.items}
-                  onPlay={(item) => handlePlayMedia(item)}
-                  onMoreInfo={setDetailItem}
-                  onToggleWatchlist={handleToggleWatchlist}
-                  onToggleFavorite={handleToggleFavorite}
-                  maxRating={activeProfile.maxRating}
-                />
-              </section>
-            )}
-
-            <div className="space-y-4">
-              <CinemaRow
-                title="Continue Watching"
-                subtitle={`Resume where ${activeProfile.name} left off`}
-                items={continueWatching}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              {recommendations.items.length > 0 && (
-                <CinemaRow
-                  title={recommendations.basisTitle ? 'Because You Watched' : 'Recommended for You'}
-                  subtitle={recommendations.reason}
-                  items={recommendations.items}
-                  onPlay={(item) => handlePlayMedia(item)}
-                  onMoreInfo={setDetailItem}
-                  onToggleWatchlist={handleToggleWatchlist}
-                  onToggleFavorite={handleToggleFavorite}
-                  maxRating={activeProfile.maxRating}
-                />
-              )}
-
-              {pinnedCollections.map((col) => (
-                <CinemaRow
-                  key={col.id}
-                  title={col.title}
-                  subtitle={col.description || `Curated by ${col.createdByName}`}
-                  items={col.items}
-                  onPlay={(item) => (item.isUpcoming ? setDetailItem(item) : handlePlayMedia(item))}
-                  onMoreInfo={setDetailItem}
-                  onToggleWatchlist={handleToggleWatchlist}
-                  onToggleFavorite={handleToggleFavorite}
-                  maxRating={activeProfile.maxRating}
-                />
-              ))}
-
-              <CinemaRow
-                title="Popular"
-                subtitle="Most-watched films and series across the vault"
-                items={popularItems}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              <CinemaRow
-                title="Trending in Your Household"
-                items={trendingItems}
-                showRanks
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              <CinemaRow
-                title="My List"
-                items={myListItems}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              <CinemaRow
-                title="Feature Films"
-                items={moviesRow}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              <CinemaRow
-                title="Series & Limited Shows"
-                items={showsRow}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              <CinemaRow
-                title="Documentary & Family Cinema"
-                items={docFamilyItems}
-                onPlay={(item) => handlePlayMedia(item)}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-
-              <CinemaRow
-                title="Coming Soon"
-                subtitle="Upcoming premieres arriving in your household vault"
-                items={upcomingItems}
-                onPlay={setDetailItem}
-                onMoreInfo={setDetailItem}
-                onToggleWatchlist={handleToggleWatchlist}
-                onToggleFavorite={handleToggleFavorite}
-                maxRating={activeProfile.maxRating}
-              />
-            </div>
-          </div>
+          <HomeView
+            activeProfile={activeProfile}
+            heroItems={heroItems}
+            availableGenres={availableGenres}
+            availableMoodRows={availableMoodRows}
+            selectedMoodRow={selectedMoodRow}
+            continueWatching={continueWatching}
+            recommendations={recommendations}
+            pinnedCollections={pinnedCollections}
+            popularItems={popularItems}
+            trendingItems={trendingItems}
+            myListItems={myListItems}
+            moviesRow={moviesRow}
+            showsRow={showsRow}
+            docFamilyItems={docFamilyItems}
+            upcomingItems={upcomingItems}
+            onPlay={(item) => handlePlayMedia(item)}
+            onPlayCollection={handlePlayCollection}
+            onMoreInfo={setDetailItem}
+            onToggleWatchlist={handleToggleWatchlist}
+            onToggleFavorite={handleToggleFavorite}
+            onSurpriseMe={handleSurpriseMe}
+            onSelectMood={setActiveMoodId}
+            onSelectGenre={(genre) => {
+              setSelectedGenre(genre);
+              setSelectedType('all');
+              setSection('browse');
+            }}
+          />
         )}
       </main>
 
@@ -1600,202 +1559,90 @@ export default function App() {
         <span>Profile: {activeProfile.name} ({activeProfile.maxRating})</span>
       </footer>
 
-      {detailItem && (
-        <TitleDetailModal
-          item={detailItem}
-          catalogItems={[...catalog, ...upcomingItems]}
-          collections={collections}
-          onClose={() => setDetailItem(null)}
-          onPlay={handlePlayMedia}
-          onToggleWatchlist={handleToggleWatchlist}
-          onToggleReminder={handleToggleReminder}
-          onToggleCollectionItem={handleToggleCollectionItem}
-          onOpenCollections={() => openMyListWithTab('collections')}
-          onReportIssue={(item) => setSupportModalState({ open: true, preselectedMedia: item })}
-          onSelectRelated={(rel) => setDetailItem(rel)}
-          onRatingUpdated={handleRatingUpdated}
-        />
-      )}
-
-      {playingItem && (
-        <VideoPlayerModal
-          item={playingItem}
-          episode={playingEpisode}
-          nextEpisode={nextEpisode}
-          nextItem={nextUpItem}
-          profileId={activeProfile.id}
-          defaultSubtitleCode={activeProfile.defaultSubtitleCode ?? null}
-          dailyLimitMinutes={activeProfile.dailyLimitMinutes ?? null}
-          dailyWatchSeconds={activeProfile.dailyWatchSeconds ?? 0}
-          initialPositionSeconds={playingInitialPos}
-          onClose={() => {
-            setPlayingItem(null);
-            setPlayingEpisode(null);
-            setPlayingEpisodes([]);
-            setPlayingInitialPos(null);
-          }}
-          onProgressUpdated={handleProgressUpdated}
-          onDailyUsageUpdated={(usage) => {
-            setActiveProfile((prev) =>
-              prev
+      <AppModals
+        activeProfile={activeProfile}
+        isPrimaryAdmin={isPrimaryAdmin}
+        section={section}
+        catalog={catalog}
+        upcomingItems={upcomingItems}
+        collections={collections}
+        detailItem={detailItem}
+        playingItem={playingItem}
+        playingEpisode={playingEpisode}
+        playingEpisodes={playingEpisodes}
+        playingInitialPos={playingInitialPos}
+        playingQueue={playingQueue}
+        playingQueueIndex={playingQueueIndex}
+        playingQueueLabel={playingQueueLabel}
+        nextEpisode={nextEpisode}
+        nextUpItem={nextUpItem}
+        supportModalState={supportModalState}
+        notificationsOpen={notificationsOpen}
+        notificationsData={notificationsData}
+        adminIssueCounts={adminIssueCounts}
+        commandPaletteOpen={commandPaletteOpen}
+        kidsExitModalOpen={kidsExitModalOpen}
+        kidsExitPinInput={kidsExitPinInput}
+        kidsExitPinError={kidsExitPinError}
+        kidsExitUnlocking={kidsExitUnlocking}
+        quickSwitchPrompt={quickSwitchPrompt}
+        onSetDetailItem={setDetailItem}
+        onPlayMedia={handlePlayMedia}
+        onPlayQueueItem={handlePlayQueueItem}
+        onClosePlayer={() => {
+          setPlayingItem(null);
+          setPlayingEpisode(null);
+          setPlayingEpisodes([]);
+          setPlayingInitialPos(null);
+          setPlayingQueue([]);
+          setPlayingQueueIndex(0);
+          setPlayingQueueLabel(null);
+        }}
+        onProgressUpdated={handleProgressUpdated}
+        onDailyUsageUpdated={(usage) => {
+          setActiveProfile((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  dailyWatchSeconds: usage.dailyWatchSeconds,
+                  dailyLimitMinutes: usage.dailyLimitMinutes,
+                }
+              : prev
+          );
+          setProfiles((prev) =>
+            prev.map((p) =>
+              p.id === activeProfile.id
                 ? {
-                    ...prev,
+                    ...p,
                     dailyWatchSeconds: usage.dailyWatchSeconds,
                     dailyLimitMinutes: usage.dailyLimitMinutes,
                   }
-                : prev
-            );
-            setProfiles((prev) =>
-              prev.map((p) =>
-                p.id === activeProfile.id
-                  ? {
-                      ...p,
-                      dailyWatchSeconds: usage.dailyWatchSeconds,
-                      dailyLimitMinutes: usage.dailyLimitMinutes,
-                    }
-                  : p
-              )
-            );
-          }}
-          onPlayNext={(next) => handlePlayMedia(next)}
-          onPlayEpisode={(item, ep) => handlePlayMedia(item, ep, playingEpisodes)}
-          onReportIssue={(item) => {
-            setPlayingItem(null);
-            setPlayingEpisode(null);
-            setPlayingEpisodes([]);
-            setPlayingInitialPos(null);
-            setSupportModalState({ open: true, preselectedMedia: item });
-          }}
-        />
-      )}
-
-      {kidsExitModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Kids Lock exit verification"
-        >
-          <form
-            onSubmit={handleSubmitKidsExitPin}
-            className="w-full max-w-sm bg-[#12141A] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-4"
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
-                  <Lock className="w-4 h-4 text-sky-300" />
-                </div>
-                <div>
-                  <h2 className="font-display text-base font-bold text-white">Kids Lock Enabled</h2>
-                  <p className="text-xs text-[#9CA3AF]">Enter parent PIN to leave {activeProfile.name}</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!kidsExitUnlocking) setKidsExitModalOpen(false);
-                }}
-                aria-label="Cancel profile switch"
-                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {kidsExitPinError && (
-              <div role="alert" className="px-3 py-2 rounded-lg bg-[#E50914]/15 border border-[#E50914]/45 text-xs text-[#FCA5A5]">
-                {kidsExitPinError}
-              </div>
-            )}
-
-            <div>
-              <label htmlFor="kids-exit-unlock-pin" className="block text-xs font-medium text-[#D1D5DB] mb-1.5">
-                4–6 Digit Parent PIN
-              </label>
-              <input
-                id="kids-exit-unlock-pin"
-                type="password"
-                inputMode="numeric"
-                pattern="\d{4,6}"
-                maxLength={6}
-                autoFocus
-                required
-                value={kidsExitPinInput}
-                onChange={(e) => setKidsExitPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="••••"
-                className="w-full px-3.5 py-2.5 bg-[#08090B] border border-white/15 rounded-lg text-sm font-mono-code tracking-widest text-white focus:outline-none focus:border-[#E50914]"
-              />
-            </div>
-
-            <div className="flex items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={kidsExitUnlocking}
-                onClick={() => setKidsExitModalOpen(false)}
-                className="flex-1 py-2.5 rounded-lg bg-[#08090B] hover:bg-white/10 border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-white transition-colors"
-              >
-                Stay in Kids Mode
-              </button>
-              <button
-                type="submit"
-                disabled={kidsExitUnlocking}
-                className="flex-1 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] disabled:opacity-50 text-xs font-semibold text-white transition-colors"
-              >
-                {kidsExitUnlocking ? 'Unlocking...' : 'Unlock & Switch'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      <SupportIssuesModal
-        open={supportModalState.open}
-        onClose={() => setSupportModalState({ open: false, preselectedMedia: null })}
-        activeProfile={activeProfile}
-        catalogItems={[...catalog, ...upcomingItems]}
-        preselectedMedia={supportModalState.preselectedMedia}
+                : p
+            )
+          );
+        }}
+        onToggleWatchlist={handleToggleWatchlist}
+        onToggleReminder={handleToggleReminder}
+        onToggleCollectionItem={handleToggleCollectionItem}
+        onOpenMyListTab={openMyListWithTab}
+        onRatingUpdated={handleRatingUpdated}
+        onOpenSupport={(preselectedMedia) => setSupportModalState({ open: true, preselectedMedia })}
+        onCloseSupport={() => setSupportModalState({ open: false, preselectedMedia: null })}
         onIssueSubmitted={() => {
           void loadNotifications();
           if (isPrimaryAdmin) {
             void refreshAdminIssueCounts();
           }
         }}
-      />
-
-      <NotificationsDrawer
-        open={notificationsOpen}
-        onClose={() => setNotificationsOpen(false)}
-        notifications={notificationsData.notifications}
-        unreadCount={notificationsData.unreadCount}
-        remindersCount={notificationsData.remindersCount}
-        isPrimaryAdmin={isPrimaryAdmin}
-        adminOpenIssuesCount={adminIssueCounts.open}
-        onMarkAllRead={() => void handleMarkNotificationsRead()}
-        onSelectMediaId={(mediaId) => {
-          const found = [...catalog, ...upcomingItems].find((m) => m.id === mediaId);
-          if (found) setDetailItem(found);
-        }}
-        onOpenReminders={() => openMyListWithTab('reminders')}
-        onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
+        onCloseNotifications={() => setNotificationsOpen(false)}
+        onMarkNotificationsRead={() => void handleMarkNotificationsRead()}
         onOpenAdminIssues={() => {
           if (!isPrimaryAdmin) return;
           setAdminIssuesNonce((n) => n + 1);
           setSection('admin');
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-      />
-
-      <CommandPaletteModal
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        catalogItems={catalog}
-        upcomingItems={upcomingItems}
-        collections={collections}
-        isPrimaryAdmin={isPrimaryAdmin}
-        unreadNotifications={notificationsData.unreadCount}
-        remindersCount={notificationsData.remindersCount}
-        onPlayMedia={(item) => handlePlayMedia(item)}
-        onSelectMedia={(item) => setDetailItem(item)}
+        onCloseCommandPalette={() => setCommandPaletteOpen(false)}
         onNavigate={(next) => {
           if (next === 'security' && activeProfile.isKids) return;
           if (next === 'admin' && !isPrimaryAdmin) return;
@@ -1803,25 +1650,15 @@ export default function App() {
           setSection(next);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-        onOpenMyListTab={openMyListWithTab}
-        onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
         onOpenNotifications={() => {
           void loadNotifications();
           setNotificationsOpen(true);
         }}
-      />
-
-      <MobileBottomNav
-        activeSection={section}
-        isPrimaryAdmin={isPrimaryAdmin}
-        openIssuesCount={adminIssueCounts.open}
-        onNavigate={(next) => {
-          if (next === 'security' && activeProfile.isKids) return;
-          if (next === 'admin' && !isPrimaryAdmin) return;
-          if (next === 'admin') setAdminIssuesNonce(0);
-          setSection(next);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
+        onCloseKidsExitModal={() => setKidsExitModalOpen(false)}
+        onKidsExitPinChange={setKidsExitPinInput}
+        onSubmitKidsExitPin={handleSubmitKidsExitPin}
+        onChangeQuickSwitchPrompt={setQuickSwitchPrompt}
+        onSubmitQuickSwitchPrompt={handleSubmitQuickSwitchPrompt}
       />
     </div>
   );

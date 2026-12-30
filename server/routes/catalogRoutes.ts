@@ -23,6 +23,10 @@ import {
 } from '../context.ts';
 import { sanitizeDisplayText } from '../security.ts';
 import {
+  buildDefaultTimedVtt,
+  parseWebVttCues,
+} from '../subtitles.ts';
+import {
   appendAuditLog,
   appendMediaActivity,
   loadStore,
@@ -394,6 +398,262 @@ export function registerCatalogRoutes(app: Express): void {
       mediaId: media.id,
       episodeId,
       chapters,
+    });
+  });
+
+  // Real WebVTT subtitle track endpoint (serves uploaded .vtt/.srt converted to WebVTT or timed default WebVTT)
+  app.get('/api/media/:mediaId/subtitles/:code', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isMediaAllowedForProfile(media, profile!)) {
+      res.status(403).json({ error: 'Title restricted by parental controls for this profile.' });
+      return;
+    }
+
+    const code = sanitizeDisplayText(req.params.code, 24).toLowerCase();
+    if (!/^[a-z]{2,3}(-[a-z]{2,4})?$/.test(code)) {
+      res.status(400).json({ error: 'Invalid subtitle track code.' });
+      return;
+    }
+
+    const episodeId = typeof req.query.episodeId === 'string' && req.query.episodeId.trim()
+      ? req.query.episodeId.trim()
+      : null;
+
+    let epMatch: ReturnType<typeof getAccountEpisodes>[number] | null = null;
+    if (episodeId) {
+      epMatch = getAccountEpisodes(account.id, media.id, store).find((ep) => ep.id === episodeId) ?? null;
+    }
+
+    const customEpTrack = episodeId
+      ? store.subtitles.find(
+          (s) => s.accountId === account.id && s.mediaId === media.id && s.episodeId === episodeId && s.code === code
+        )
+      : undefined;
+    const customTitleTrack = store.subtitles.find(
+      (s) => s.accountId === account.id && s.mediaId === media.id && s.episodeId === null && s.code === code
+    );
+    const customTrack = customEpTrack ?? customTitleTrack;
+
+    const availableTracks = resolveSubtitleTracks(media);
+    const matchedOption = availableTracks.find((t) => t.code === code);
+    const label = customTrack?.label || matchedOption?.label || code.toUpperCase();
+
+    let vtt = '';
+    let cues: { startSec: number; endSec: number; text: string }[] = [];
+    let isCustom = false;
+
+    if (customTrack && customTrack.vttContent.trim() !== '') {
+      vtt = customTrack.vttContent;
+      cues = parseWebVttCues(vtt);
+      isCustom = true;
+    } else {
+      const generated = buildDefaultTimedVtt({
+        media,
+        episodeTitle: epMatch?.title ?? null,
+        episodeSynopsis: epMatch?.synopsis ?? null,
+        seasonNumber: epMatch?.seasonNumber ?? null,
+        episodeNumber: epMatch?.episodeNumber ?? null,
+        durationSeconds: epMatch?.durationSeconds || media.durationSeconds || 24,
+        code,
+      });
+      vtt = generated.vtt;
+      cues = generated.cues;
+    }
+
+    const format = typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'vtt';
+    if (format === 'json') {
+      res.json({
+        mediaId: media.id,
+        episodeId,
+        code,
+        label,
+        isCustom,
+        vtt,
+        cues,
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+    res.setHeader('Cache-Control', 'private, max-age=30');
+    res.send(vtt);
+  });
+
+  // Household Movie Night Overlap Finder across selected profiles
+  app.get('/api/household/movie-night', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const householdProfiles = store.profiles
+      .filter((p) => p.accountId === account.id)
+      .sort((a, b) => a.createdAt - b.createdAt);
+
+    const rawProfileIds = typeof req.query.profileIds === 'string' ? req.query.profileIds : '';
+    const requestedIds = Array.from(
+      new Set(
+        rawProfileIds
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      )
+    );
+
+    let selectedProfiles = householdProfiles.filter((p) => requestedIds.includes(p.id));
+    if (selectedProfiles.length < 2) {
+      const nonKids = householdProfiles.filter((p) => !p.isKids);
+      selectedProfiles = (nonKids.length >= 2 ? nonKids : householdProfiles).slice(0, 2);
+      if (!selectedProfiles.some((p) => p.id === profile!.id) && householdProfiles.length >= 2) {
+        selectedProfiles = [profile!, ...householdProfiles.filter((p) => p.id !== profile!.id)].slice(0, 2);
+      }
+    }
+
+    const catalog = getAccountCatalog(account.id, store).filter((item) => !item.isUpcoming);
+    const eligible = catalog.filter(
+      (item) =>
+        isMediaAllowedForProfile(item, profile!) &&
+        selectedProfiles.every((p) => isMediaAllowedForProfile(item, p))
+    );
+
+    const activeWatchlistIds = new Set(
+      store.watchlist.filter((w) => w.profileId === profile!.id).map((w) => w.mediaId)
+    );
+    const activeFavoriteIds = new Set(
+      store.favorites.filter((f) => f.profileId === profile!.id).map((f) => f.mediaId)
+    );
+    const activeProgressByMedia = new Map(
+      store.progress
+        .filter((p) => p.profileId === profile!.id && !p.episodeId)
+        .map((p) => [p.mediaId, p])
+    );
+
+    // Precompute profile genre affinities & explicit saved/liked sets
+    const profileSets = selectedProfiles.map((p) => {
+      const favs = new Set(store.favorites.filter((f) => f.profileId === p.id).map((f) => f.mediaId));
+      const wl = new Set(store.watchlist.filter((w) => w.profileId === p.id).map((w) => w.mediaId));
+      const highRated = new Set(
+        store.ratings.filter((r) => r.profileId === p.id && r.rating >= 4).map((r) => r.mediaId)
+      );
+      const genreCounts = new Map<string, number>();
+      for (const h of store.watchHistory.filter((entry) => entry.profileId === p.id)) {
+        const m = findAnyAccountMediaById(account.id, h.mediaId, store);
+        if (!m) continue;
+        for (const g of m.genres) {
+          genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
+        }
+      }
+      for (const mid of [...favs, ...wl, ...highRated]) {
+        const m = findAnyAccountMediaById(account.id, mid, store);
+        if (!m) continue;
+        for (const g of m.genres) {
+          genreCounts.set(g, (genreCounts.get(g) ?? 0) + 1);
+        }
+      }
+      return { profile: p, favs, wl, highRated, genreCounts };
+    });
+
+    const matches = eligible
+      .map((item) => {
+        const matchedProfileIds: string[] = [];
+        const reasons: {
+          profileId: string;
+          profileName: string;
+          signal: 'favorite' | 'watchlist' | 'rated' | 'genre_affinity';
+        }[] = [];
+        let exactOverlapCount = 0;
+        let matchScore = 0;
+
+        for (const ps of profileSets) {
+          if (ps.favs.has(item.id)) {
+            exactOverlapCount += 1;
+            matchScore += 6;
+            matchedProfileIds.push(ps.profile.id);
+            reasons.push({ profileId: ps.profile.id, profileName: ps.profile.name, signal: 'favorite' });
+          } else if (ps.wl.has(item.id)) {
+            exactOverlapCount += 1;
+            matchScore += 5;
+            matchedProfileIds.push(ps.profile.id);
+            reasons.push({ profileId: ps.profile.id, profileName: ps.profile.name, signal: 'watchlist' });
+          } else if (ps.highRated.has(item.id)) {
+            exactOverlapCount += 1;
+            matchScore += 4;
+            matchedProfileIds.push(ps.profile.id);
+            reasons.push({ profileId: ps.profile.id, profileName: ps.profile.name, signal: 'rated' });
+          } else if (item.genres.some((g) => (ps.genreCounts.get(g) ?? 0) > 0)) {
+            matchScore += 2;
+            matchedProfileIds.push(ps.profile.id);
+            reasons.push({ profileId: ps.profile.id, profileName: ps.profile.name, signal: 'genre_affinity' });
+          }
+        }
+
+        const prog = activeProgressByMedia.get(item.id);
+        const ratingStats = summarizeRatingsForMedia(store, account.id, item.id, profile!.id);
+        const serializedItem = {
+          id: item.id,
+          mediaType: item.mediaType,
+          seasonsLabel: item.seasonsLabel ?? null,
+          title: item.title,
+          tagline: item.tagline,
+          synopsis: item.synopsis,
+          explanation: item.explanation ?? '',
+          director: item.director,
+          cast: item.cast,
+          year: item.year,
+          country: item.country,
+          durationLabel: item.durationLabel,
+          durationSeconds: item.durationSeconds,
+          maturityRating: item.maturityRating,
+          genres: item.genres,
+          quality: item.quality,
+          audio: item.audio,
+          audioTracks: resolveAudioTracks(item),
+          subtitleTracks: resolveSubtitleTracks(item),
+          backdropUrl: item.backdropUrl,
+          featured: item.featured,
+          trendingRank: item.trendingRank ?? null,
+          viewCount: item.viewCount ?? 0,
+          popularityScore: item.popularityScore ?? 0,
+          inWatchlist: activeWatchlistIds.has(item.id),
+          isFavorite: activeFavoriteIds.has(item.id),
+          progressSeconds: prog?.positionSeconds ?? 0,
+          lastWatchedAt: prog?.updatedAt ?? 0,
+          isUpcoming: false,
+          releaseStatus: item.releaseStatus ?? null,
+          isCustom: Boolean(item.isCustom),
+          averageRating: ratingStats.averageRating,
+          ratingCount: ratingStats.ratingCount,
+        };
+
+        return {
+          item: serializedItem,
+          matchedProfileIds,
+          matchScore: matchScore + (item.popularityScore ?? 0) / 100,
+          reasons,
+          exactOverlapCount,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.exactOverlapCount - a.exactOverlapCount ||
+          b.matchScore - a.matchScore ||
+          (b.item.popularityScore ?? 0) - (a.item.popularityScore ?? 0)
+      )
+      .slice(0, 12);
+
+    res.json({
+      selectedProfileIds: selectedProfiles.map((p) => p.id),
+      profiles: householdProfiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+        avatarKey: p.avatarKey,
+        isKids: p.isKids,
+        maxRating: p.maxRating,
+      })),
+      matches,
     });
   });
 

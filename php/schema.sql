@@ -325,3 +325,18 @@ CREATE TABLE media_bookmarks (
     INDEX idx_bm_profile_time (profile_id, created_at DESC),
     INDEX idx_bm_profile_media (profile_id, media_id, position_sec)
 ) ENGINE=InnoDB;
+
+CREATE TABLE media_subtitles (
+    id CHAR(36) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    episode_id VARCHAR(64) NULL,
+    code VARCHAR(24) NOT NULL,
+    label VARCHAR(48) NOT NULL,
+    vtt_content MEDIUMTEXT NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_sub_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_sub_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_sub_media_code (user_id, media_id, episode_id, code)
+) ENGINE=InnoDB;
+

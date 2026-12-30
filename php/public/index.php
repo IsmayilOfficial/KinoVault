@@ -150,6 +150,42 @@ if (($_GET['published'] ?? '') === '1') {
     $flashSuccess = 'Issue ticket reply and status updated.';
 } elseif (($_GET['parental_updated'] ?? '') === '1') {
     $flashSuccess = 'Parental controls, genre blocks, and daily limits saved.';
+} elseif (($_GET['subtitle_saved'] ?? '') === '1') {
+    $flashSuccess = 'WebVTT subtitle track saved for playback.';
+} elseif (($_GET['subtitle_deleted'] ?? '') === '1') {
+    $flashSuccess = 'Custom subtitle track removed; studio default cues restored.';
+}
+
+// Serve WebVTT or JSON cues for player <track>
+if ($action === 'subtitle_vtt' && $_SERVER['REQUEST_METHOD'] === 'GET') {
+    if (!$userId || !$profileId) {
+        http_response_code(401);
+        exit('Authentication required');
+    }
+    $active = ProfileController::getActiveProfile($userId, $profileId);
+    if (!$active) {
+        http_response_code(401);
+        exit('Active profile required');
+    }
+    $mediaId = trim((string)($_GET['id'] ?? ''));
+    $code = trim((string)($_GET['code'] ?? 'en-cc'));
+    $epId = isset($_GET['episode_id']) && trim((string)$_GET['episode_id']) !== '' ? trim((string)$_GET['episode_id']) : null;
+    $res = CatalogController::getSubtitleTrack($userId, $active, $mediaId, $code, $epId);
+    if (!$res['ok']) {
+        http_response_code((int)$res['status']);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode(['error' => $res['error'] ?? 'Subtitle error.']);
+        exit;
+    }
+    if ((($_GET['format'] ?? '') === 'json') || $wantsJson()) {
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($res);
+        exit;
+    }
+    header('Content-Type: text/vtt; charset=utf-8');
+    header('X-Content-Type-Options: nosniff');
+    echo (string)$res['vtt'];
+    exit;
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -648,6 +684,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashSuccess = 'Watch history cleared.';
+    } elseif ($action === 'admin_save_subtitle' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $rawText = (string)($_POST['content'] ?? '');
+        if (!empty($_FILES['subtitle_file']['tmp_name']) && is_uploaded_file((string)$_FILES['subtitle_file']['tmp_name'])) {
+            $rawText = (string)file_get_contents((string)$_FILES['subtitle_file']['tmp_name']);
+        }
+        $res = CatalogController::saveSubtitleTrack(
+            $userId,
+            $active,
+            trim((string)($_POST['media_id'] ?? '')),
+            trim((string)($_POST['code'] ?? 'en-cc')),
+            [
+                'label' => $_POST['label'] ?? '',
+                'episode_id' => $_POST['episode_id'] ?? null,
+                'content' => $rawText,
+            ]
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=home&subtitle_saved=1#admin-subtitles');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to save subtitle track.';
+    } elseif ($action === 'admin_delete_subtitle' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $epRaw = isset($_POST['episode_id']) && trim((string)$_POST['episode_id']) !== '' ? trim((string)$_POST['episode_id']) : null;
+        $res = CatalogController::deleteSubtitleTrack(
+            $userId,
+            $active,
+            trim((string)($_POST['media_id'] ?? '')),
+            trim((string)($_POST['code'] ?? '')),
+            $epRaw
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=home&subtitle_deleted=1#admin-subtitles');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to delete subtitle track.';
     }
 }
 
@@ -984,6 +1077,35 @@ if ($action === 'profile_stats' && $_SERVER['REQUEST_METHOD'] === 'GET' && $want
         exit;
     }
     echo json_encode(ProfileController::getProfileStats($userId, $activeProfile));
+    exit;
+}
+
+if ($action === 'movie_night' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $rawPids = (string)($_GET['profile_ids'] ?? '');
+    $pids = array_values(array_filter(array_map('trim', explode(',', $rawPids))));
+    $res = CatalogController::findMovieNightMatches($userId, $activeProfile, $pids);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
+if ($action === 'admin_subtitles' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $epId = isset($_GET['episode_id']) && trim((string)$_GET['episode_id']) !== '' ? trim((string)$_GET['episode_id']) : null;
+    $res = CatalogController::listAdminSubtitles($userId, $activeProfile, trim((string)($_GET['id'] ?? '')), $epId);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
     exit;
 }
 
@@ -1405,6 +1527,7 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
               <?php endif; ?>
             </a>
           <?php endif; ?>
+          <a href="#movie-night" class="btn btn-secondary">Movie Night</a>
           <a href="#profile-stats" class="btn btn-secondary">
             <?= Security::e((string)$activeProfile['name']) ?> &middot; Max <?= Security::e((string)$activeProfile['max_rating']) ?>
             <?php if (!empty($activeProfile['daily_limit_minutes'])): ?>
@@ -1414,12 +1537,35 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           </a>
         <?php endif; ?>
         <?php if ($activeProfile): ?>
+          <?php $quickProfiles = ProfileController::listHouseholdProfiles($userId); ?>
+          <details style="position:relative;">
+            <summary class="btn btn-secondary" style="list-style:none;">Quick Switch &#9662;</summary>
+            <div style="position:absolute;right:0;top:calc(100% + 6px);min-width:230px;background:#12141A;border:1px solid rgba(255,255,255,0.16);border-radius:10px;padding:8px;z-index:60;box-shadow:0 16px 32px rgba(0,0,0,0.65);display:flex;flex-direction:column;gap:6px;">
+              <?php foreach ($quickProfiles as $qp): ?>
+                <?php $isCurrent = (string)$qp['id'] === (string)$activeProfile['id']; ?>
+                <form method="post" action="/?action=select_profile" style="margin:0;display:flex;flex-direction:column;gap:4px;">
+                  <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+                  <input type="hidden" name="profile_id" value="<?= Security::e((string)$qp['id']) ?>" />
+                  <?php if (!$isCurrent && !empty($activeProfile['is_kids']) && !empty($activeProfile['kids_exit_pin_required'])): ?>
+                    <input type="password" name="kids_exit_pin" inputmode="numeric" maxlength="6" placeholder="Kids Exit PIN" required style="padding:4px 8px;font-size:11px;" />
+                  <?php endif; ?>
+                  <?php if (!$isCurrent && !empty($qp['has_pin'])): ?>
+                    <input type="password" name="pin" inputmode="numeric" maxlength="6" placeholder="Profile PIN" required style="padding:4px 8px;font-size:11px;" />
+                  <?php endif; ?>
+                  <button type="submit" class="btn <?= $isCurrent ? '' : 'btn-secondary' ?>" style="width:100%;justify-content:space-between;" <?= $isCurrent ? 'disabled' : '' ?>>
+                    <span><?= Security::e((string)$qp['name']) ?></span>
+                    <span style="font-size:11px;opacity:0.75;"><?= Security::e((string)$qp['max_rating']) ?></span>
+                  </button>
+                </form>
+              <?php endforeach; ?>
+            </div>
+          </details>
           <form method="post" action="/?action=lock_profile" style="margin:0;display:flex;gap:6px;align-items:center;">
             <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
             <?php if (!empty($activeProfile['is_kids']) && !empty($activeProfile['kids_exit_pin_required'])): ?>
               <input type="password" name="kids_exit_pin" inputmode="numeric" maxlength="6" placeholder="Kids Exit PIN" style="width:110px;" required />
             <?php endif; ?>
-            <button type="submit" class="btn btn-secondary">Switch Profile</button>
+            <button type="submit" class="btn btn-secondary">All Profiles</button>
           </form>
         <?php endif; ?>
         <form method="post" action="/?action=logout" style="margin:0;">
@@ -1484,7 +1630,17 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
         controlslist="nodownload"
         src="/?action=stream&amp;id=<?= urlencode((string)$watchItem['id']) ?>&amp;ticket=<?= urlencode((string)$streamTicket['ticket']) ?>"
         style="width:100%;max-height:75vh;display:block;"
-      ></video>
+      >
+        <?php if ($selectedSubtitle !== 'off'): ?>
+          <track
+            kind="subtitles"
+            srclang="<?= Security::e(explode('-', $selectedSubtitle)[0] ?: 'en') ?>"
+            label="<?= Security::e($selectedSubtitle) ?>"
+            src="/?action=subtitle_vtt&amp;id=<?= urlencode((string)$watchItem['id']) ?>&amp;code=<?= urlencode($selectedSubtitle) ?>"
+            default
+          />
+        <?php endif; ?>
+      </video>
       <div class="watermark"><?= Security::e((string)$streamTicket['watermark']) ?></div>
       <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#12141A;border-top:1px solid rgba(255,255,255,0.1);">
         <div style="font-size:13px;color:#D1D5DB;">
@@ -2197,7 +2353,101 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           <?php endforeach; ?>
         </div>
       </section>
+
+      <!-- Admin WebVTT / SRT Subtitle Track Manager -->
+      <section class="admin-panel" id="admin-subtitles">
+        <h2 class="section-title" style="margin-top:0;">
+          WebVTT / SRT Subtitle Track Manager
+          <span class="section-pill">Primary Admin</span>
+        </h2>
+        <form method="post" action="/?action=admin_save_subtitle" enctype="multipart/form-data" style="display:flex;flex-direction:column;gap:12px;">
+          <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+          <div class="admin-grid">
+            <label class="field">
+              <span>Title *</span>
+              <select name="media_id" required>
+                <?php foreach ($catalog as $subMedia): ?>
+                  <option value="<?= Security::e((string)$subMedia['id']) ?>"><?= Security::e((string)$subMedia['title']) ?></option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+            <label class="field">
+              <span>Track Code *</span>
+              <select name="code">
+                <option value="en-cc">en-cc (English [CC])</option>
+                <option value="es">es (Español)</option>
+                <option value="fr">fr (Français)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Track Label</span>
+              <input type="text" name="label" maxlength="48" placeholder="English [CC]" />
+            </label>
+            <label class="field">
+              <span>Upload .vtt or .srt File</span>
+              <input type="file" name="subtitle_file" accept=".vtt,.srt,text/vtt" />
+            </label>
+          </div>
+          <label class="field">
+            <span>Or Paste WebVTT / SRT Cues</span>
+            <textarea name="content" rows="4" placeholder="WEBVTT&#10;&#10;00:00:01.000 --> 00:00:04.500&#10;Atmospheric synth swells across the tundra."></textarea>
+          </label>
+          <div>
+            <button type="submit" class="btn">Save Subtitle Track</button>
+          </div>
+        </form>
+      </section>
     <?php endif; ?>
+
+    <!-- Household Movie Night Overlap Finder -->
+    <?php
+    $nightAllProfiles = ProfileController::listHouseholdProfiles($userId);
+    $nightSelectedIds = is_array($_GET['mn_profiles'] ?? null)
+        ? array_values(array_filter(array_map('strval', $_GET['mn_profiles'])))
+        : [];
+    $movieNightData = CatalogController::findMovieNightMatches($userId, $activeProfile, $nightSelectedIds);
+    ?>
+    <section class="admin-panel" id="movie-night">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+        <h2 class="section-title" style="margin:0;">
+          Household Movie Night Overlap Finder
+          <span class="section-pill">Ceiling <?= Security::e((string)$movieNightData['strictest_max_rating']) ?></span>
+        </h2>
+      </div>
+      <form method="get" action="/" style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px;">
+        <input type="hidden" name="action" value="home" />
+        <?php $checkedIds = array_column($movieNightData['selected_profiles'], 'id'); ?>
+        <?php foreach ($nightAllProfiles as $np): ?>
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#E5E7EB;">
+            <input type="checkbox" name="mn_profiles[]" value="<?= Security::e((string)$np['id']) ?>" <?= in_array((string)$np['id'], $checkedIds, true) ? 'checked' : '' ?> />
+            <?= Security::e((string)$np['name']) ?> (<?= Security::e((string)$np['max_rating']) ?>)
+          </label>
+        <?php endforeach; ?>
+        <button type="submit" class="btn btn-secondary">Find Shared Picks</button>
+      </form>
+      <?php if (empty($movieNightData['matches'])): ?>
+        <p style="font-size:13px;color:#9CA3AF;margin:0;">No titles satisfy all selected profiles&apos; rating and block settings.</p>
+      <?php else: ?>
+        <div class="grid">
+          <?php foreach (array_slice($movieNightData['matches'], 0, 6) as $mn): ?>
+            <?php $mnMedia = $mn['media']; ?>
+            <article class="card">
+              <div class="card-media">
+                <img src="<?= Security::e((string)$mnMedia['backdrop_url']) ?>" alt="<?= Security::e((string)$mnMedia['title']) ?>" loading="lazy" />
+              </div>
+              <div class="card-body">
+                <h3><?= Security::e((string)$mnMedia['title']) ?></h3>
+                <p class="card-meta"><?= (int)$mn['matched_profile_count'] ?> profile overlap(s) &middot; <?= Security::e((string)$mnMedia['maturity_rating']) ?></p>
+                <div class="card-actions">
+                  <a class="btn" href="/?action=watch&amp;id=<?= urlencode((string)$mnMedia['id']) ?>">Watch Together</a>
+                  <a class="btn btn-secondary" href="/?action=detail&amp;id=<?= urlencode((string)$mnMedia['id']) ?>">Details</a>
+                </div>
+              </div>
+            </article>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </section>
 
     <!-- Profile Watch Stats & Top Genres Summary -->
     <?php $profileStatsPayload = ProfileController::getProfileStats($userId, $activeProfile); ?>

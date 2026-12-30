@@ -483,3 +483,53 @@ export interface MediaBookmarkItem {
 export interface BookmarksResponse {
   bookmarks: MediaBookmarkItem[];
 }
+
+export interface SubtitleCueItem {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+export interface MediaSubtitlesResponse {
+  mediaId: string;
+  episodeId: string | null;
+  code: string;
+  label: string;
+  isCustom: boolean;
+  vtt: string;
+  cues: SubtitleCueItem[];
+}
+
+export interface AdminSubtitleTrackSummary {
+  code: string;
+  label: string;
+  isCustom: boolean;
+  cueCount: number;
+  updatedAt: number | null;
+  vttContent: string;
+}
+
+export interface AdminSubtitlesResponse {
+  mediaId: string;
+  episodeId: string | null;
+  tracks: AdminSubtitleTrackSummary[];
+}
+
+export interface MovieNightMatchItem {
+  item: MediaItem;
+  matchedProfileIds: string[];
+  matchScore: number;
+  reasons: {
+    profileId: string;
+    profileName: string;
+    signal: 'favorite' | 'watchlist' | 'rated' | 'genre_affinity';
+  }[];
+  exactOverlapCount: number;
+}
+
+export interface MovieNightResponse {
+  selectedProfileIds: string[];
+  profiles: Pick<UserProfile, 'id' | 'name' | 'avatarKey' | 'isKids' | 'maxRating'>[];
+  matches: MovieNightMatchItem[];
+}
+

@@ -37,6 +37,11 @@ import {
   validateCoverBackdropUrl,
 } from '../security.ts';
 import {
+  buildDefaultTimedVtt,
+  convertSrtOrVttToWebVtt,
+  parseWebVttCues,
+} from '../subtitles.ts';
+import {
   appendAuditLog,
   appendMediaActivity,
   loadStore,
@@ -1607,5 +1612,243 @@ export function registerAdminRoutes(app: Express): void {
       `attachment; filename="kinovault-${rawDataset}-${dateStamp}.csv"`
     );
     res.send(csvLines.join('\r\n'));
+  });
+
+  app.get('/api/admin/media/:mediaId/subtitles', requireAdmin, (req: Request, res: Response) => {
+    const { account } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+
+    const episodeId = typeof req.query.episodeId === 'string' && req.query.episodeId.trim()
+      ? req.query.episodeId.trim()
+      : null;
+
+    let epMatch: ReturnType<typeof getAccountEpisodes>[number] | null = null;
+    if (episodeId) {
+      epMatch = getAccountEpisodes(account.id, media.id, store).find((e) => e.id === episodeId) ?? null;
+      if (!epMatch) {
+        res.status(404).json({ error: 'Episode not found.' });
+        return;
+      }
+    }
+
+    const baseTracks = resolveSubtitleTracks(media);
+    const customTracks = store.subtitles.filter(
+      (s) => s.accountId === account.id && s.mediaId === media.id && (s.episodeId ?? null) === episodeId
+    );
+
+    const trackMap = new Map<string, { code: string; label: string }>();
+    for (const t of baseTracks) {
+      trackMap.set(t.code, t);
+    }
+    for (const ct of customTracks) {
+      if (!trackMap.has(ct.code)) {
+        trackMap.set(ct.code, { code: ct.code, label: ct.label });
+      }
+    }
+
+    const tracks = Array.from(trackMap.values()).map((t) => {
+      const existing = customTracks.find((ct) => ct.code === t.code);
+      if (existing) {
+        const cues = parseWebVttCues(existing.vttContent);
+        return {
+          code: t.code,
+          label: existing.label || t.label,
+          isCustom: true,
+          cueCount: cues.length,
+          updatedAt: existing.updatedAt,
+          vttContent: existing.vttContent,
+        };
+      }
+      const fallback = buildDefaultTimedVtt({
+        media,
+        episodeTitle: epMatch?.title ?? null,
+        episodeSynopsis: epMatch?.synopsis ?? null,
+        seasonNumber: epMatch?.seasonNumber ?? null,
+        episodeNumber: epMatch?.episodeNumber ?? null,
+        durationSeconds: epMatch?.durationSeconds || media.durationSeconds || 24,
+        code: t.code,
+      });
+      return {
+        code: t.code,
+        label: t.label,
+        isCustom: false,
+        cueCount: fallback.cues.length,
+        updatedAt: null,
+        vttContent: fallback.vtt,
+      };
+    });
+
+    res.json({
+      mediaId: media.id,
+      episodeId,
+      tracks,
+    });
+  });
+
+  app.put('/api/admin/media/:mediaId/subtitles/:code', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+
+    const code = sanitizeDisplayText(req.params.code, 24).toLowerCase();
+    if (!/^[a-z]{2,3}(-[a-z]{2,4})?$/.test(code)) {
+      res.status(400).json({ error: 'Invalid subtitle language code.' });
+      return;
+    }
+
+    const episodeId = typeof req.body?.episodeId === 'string' && req.body.episodeId.trim()
+      ? req.body.episodeId.trim()
+      : null;
+    if (episodeId) {
+      const ep = getAccountEpisodes(account.id, media.id, store).find((e) => e.id === episodeId);
+      if (!ep) {
+        res.status(404).json({ error: 'Episode not found.' });
+        return;
+      }
+    }
+
+    const rawContent = typeof req.body?.content === 'string' ? req.body.content : '';
+    const converted = convertSrtOrVttToWebVtt(rawContent);
+    if (!converted.ok) {
+      res.status(400).json({ error: converted.error });
+      return;
+    }
+
+    const baseTracks = resolveSubtitleTracks(media);
+    const defaultLabel = baseTracks.find((t) => t.code === code)?.label || code.toUpperCase();
+    const label = sanitizeDisplayText(req.body?.label ?? defaultLabel, 48) || defaultLabel;
+
+    const existing = store.subtitles.find(
+      (s) => s.accountId === account.id && s.mediaId === media.id && (s.episodeId ?? null) === episodeId && s.code === code
+    );
+    const now = Date.now();
+    if (existing) {
+      existing.label = label;
+      existing.vttContent = converted.vtt;
+      existing.updatedAt = now;
+    } else {
+      store.subtitles.push({
+        id: `sub-${crypto.randomBytes(6).toString('hex')}`,
+        accountId: account.id,
+        mediaId: media.id,
+        episodeId,
+        code,
+        label,
+        vttContent: converted.vtt,
+        updatedAt: now,
+      });
+    }
+
+    if (media.isCustom) {
+      const customRec = store.customMedia.find((m) => m.id === media.id && m.accountId === account.id);
+      if (customRec) {
+        const tracks = (customRec.subtitleTracks ??= []);
+        if (!tracks.some((t) => t.code === code)) {
+          tracks.push({ code, label });
+        }
+      }
+    }
+
+    appendAuditLog(
+      store,
+      account.id,
+      'SUBTITLES_UPDATED',
+      `Admin "${activeProfile!.name}" saved ${label} (${converted.cues.length} cues) for "${media.title}".`
+    );
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile!.name,
+      action: 'updated',
+      mediaId: media.id,
+      mediaTitle: media.title,
+      summary: `Uploaded WebVTT subtitle track ${label} (${converted.cues.length} cues) for "${media.title}".`,
+      changedFields: [
+        {
+          field: `subtitle_${code}`,
+          label: `Subtitles (${label})`,
+          previousValue: existing ? 'Custom track' : 'Studio default',
+          nextValue: `${converted.cues.length} timed cues`,
+        },
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
+    saveStore(store);
+
+    res.json({
+      track: {
+        code,
+        label,
+        isCustom: true,
+        cueCount: converted.cues.length,
+        updatedAt: now,
+        vttContent: converted.vtt,
+      },
+    });
+  });
+
+  app.delete('/api/admin/media/:mediaId/subtitles/:code', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+
+    const code = sanitizeDisplayText(req.params.code, 24).toLowerCase();
+    const episodeId = typeof req.query.episodeId === 'string' && req.query.episodeId.trim()
+      ? req.query.episodeId.trim()
+      : null;
+
+    const beforeCount = store.subtitles.length;
+    store.subtitles = store.subtitles.filter(
+      (s) =>
+        !(
+          s.accountId === account.id &&
+          s.mediaId === media.id &&
+          (s.episodeId ?? null) === episodeId &&
+          s.code === code
+        )
+    );
+
+    if (store.subtitles.length === beforeCount) {
+      res.status(404).json({ error: 'Custom subtitle track not found.' });
+      return;
+    }
+
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile!.name,
+      action: 'updated',
+      mediaId: media.id,
+      mediaTitle: media.title,
+      summary: `Reverted subtitle track "${code}" on "${media.title}" to studio defaults.`,
+      changedFields: [
+        {
+          field: `subtitle_${code}`,
+          label: `Subtitles (${code})`,
+          previousValue: 'Custom VTT/SRT',
+          nextValue: 'Studio default',
+        },
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
+    saveStore(store);
+    res.json({ ok: true });
   });
 }

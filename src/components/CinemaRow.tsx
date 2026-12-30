@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Play } from 'lucide-react';
 import { isRatingAllowed } from '../lib/maturity';
 import type { MaturityRating, MediaItem } from '../types';
 import { CinemaCard } from './CinemaCard';
@@ -9,6 +9,7 @@ interface CinemaRowProps {
   subtitle?: string;
   items: MediaItem[];
   onPlay: (item: MediaItem) => void;
+  onPlayAll?: () => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
   onToggleFavorite?: (item: MediaItem) => void;
@@ -21,6 +22,7 @@ export function CinemaRow({
   subtitle,
   items,
   onPlay,
+  onPlayAll,
   onMoreInfo,
   onToggleWatchlist,
   onToggleFavorite,
@@ -53,23 +55,35 @@ export function CinemaRow({
             <span className="hidden sm:inline text-xs text-[#9CA3AF] truncate">{subtitle}</span>
           )}
         </div>
-        <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => scrollBy('left')}
-            aria-label={`Scroll ${title} left`}
-            className="p-1.5 rounded-lg bg-[#12141A] border border-white/10 text-[#D1D5DB] hover:text-white hover:border-white/25 transition-colors"
-          >
-            <ChevronLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollBy('right')}
-            aria-label={`Scroll ${title} right`}
-            className="p-1.5 rounded-lg bg-[#12141A] border border-white/10 text-[#D1D5DB] hover:text-white hover:border-white/25 transition-colors"
-          >
-            <ChevronRight className="w-4 h-4" />
-          </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onPlayAll && visibleItems.some((it) => !it.isUpcoming) && (
+            <button
+              type="button"
+              onClick={onPlayAll}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white transition-colors"
+            >
+              <Play className="w-3 h-3 fill-current" />
+              Play All
+            </button>
+          )}
+          <div className="hidden sm:flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => scrollBy('left')}
+              aria-label={`Scroll ${title} left`}
+              className="p-1.5 rounded-lg bg-[#12141A] border border-white/10 text-[#D1D5DB] hover:text-white hover:border-white/25 transition-colors"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollBy('right')}
+              aria-label={`Scroll ${title} right`}
+              className="p-1.5 rounded-lg bg-[#12141A] border border-white/10 text-[#D1D5DB] hover:text-white hover:border-white/25 transition-colors"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       </div>
 

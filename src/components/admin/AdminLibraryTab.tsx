@@ -14,6 +14,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Subtitles,
   Trash2,
   Upload,
   X,
@@ -35,6 +36,7 @@ import {
 } from './adminUtils';
 import { ChapterMarkersModal } from './ChapterMarkersModal';
 import { EpisodeManagerModal } from './EpisodeManagerModal';
+import { SubtitleTrackModal } from './SubtitleTrackModal';
 
 export interface AdminLibraryTabProps {
   overview: AdminMediaOverviewResponse | null;
@@ -113,9 +115,10 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
   const [coverPreviewStatus, setCoverPreviewStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [coverDimensions, setCoverDimensions] = useState<{ width: number; height: number } | null>(null);
 
-  // Series Episode Manager & Chapters/Markers modal targets
+  // Series Episode Manager, Chapters/Markers & Subtitles modal targets
   const [managingSeries, setManagingSeries] = useState<AdminMediaItemSummary | null>(null);
   const [managingChapters, setManagingChapters] = useState<AdminMediaItemSummary | null>(null);
+  const [managingSubtitles, setManagingSubtitles] = useState<AdminMediaItemSummary | null>(null);
 
   // Bulk edit selection state
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -1018,14 +1021,24 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
 
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-white/5">
                       {!item.isUpcoming && (
-                        <button
-                          type="button"
-                          onClick={() => setManagingChapters(item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-[#E5E7EB]"
-                        >
-                          <Clock className="w-3 h-3" />
-                          Chapters
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setManagingChapters(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-[#E5E7EB]"
+                          >
+                            <Clock className="w-3 h-3" />
+                            Chapters
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setManagingSubtitles(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/5 hover:bg-white/15 border border-white/10 text-xs text-[#E5E7EB]"
+                          >
+                            <Subtitles className="w-3 h-3" />
+                            Subtitles
+                          </button>
+                        </>
                       )}
                       {item.mediaType === 'show' && !item.isUpcoming && (
                         <button
@@ -1099,6 +1112,15 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
         <ChapterMarkersModal
           media={managingChapters}
           onClose={() => setManagingChapters(null)}
+          onChanged={props.onEpisodeChanged}
+          onError={props.onEpisodeError}
+        />
+      )}
+
+      {managingSubtitles && (
+        <SubtitleTrackModal
+          media={managingSubtitles}
+          onClose={() => setManagingSubtitles(null)}
           onChanged={props.onEpisodeChanged}
           onError={props.onEpisodeError}
         />

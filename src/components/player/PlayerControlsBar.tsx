@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Bookmark,
   BookmarkPlus,
@@ -15,13 +15,15 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { ChapterMarker, MediaBookmarkItem } from '../../types';
-import { findActiveChapter, formatTime, type SleepTimerMode } from './playerTypes';
+import { findActiveChapter, formatTime, type AudioBoostLevel, type SleepTimerMode } from './playerTypes';
 
 interface PlayerControlsBarProps {
   visible: boolean;
+  streamUrl?: string;
   playing: boolean;
   muted: boolean;
   volume: number;
+  audioBoost?: AudioBoostLevel;
   currentTime: number;
   duration: number;
   playbackRate: number;
@@ -56,9 +58,11 @@ interface PlayerControlsBarProps {
 
 export function PlayerControlsBar({
   visible,
+  streamUrl = '',
   playing,
   muted,
   volume,
+  audioBoost = 1,
   currentTime,
   duration,
   playbackRate,
@@ -91,10 +95,50 @@ export function PlayerControlsBar({
   onToggleFullscreen,
 }: PlayerControlsBarProps) {
   const [hoverSec, setHoverSec] = useState<number | null>(null);
+  const [hoverFrameReady, setHoverFrameReady] = useState(false);
+  const scrubVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastSeekIssueAtRef = useRef(0);
+
   const safeDuration = Math.max(duration || 24, 1);
   const progressPct = Math.min(100, (currentTime / safeDuration) * 100);
-  const hoverPct = hoverSec !== null ? Math.min(100, Math.max(0, (hoverSec / safeDuration) * 100)) : 0;
+  const hoverPct = hoverSec !== null ? Math.min(92, Math.max(8, (hoverSec / safeDuration) * 100)) : 0;
   const hoverChapter = hoverSec !== null ? findActiveChapter(chapters, hoverSec) : null;
+
+  useEffect(() => {
+    setHoverFrameReady(false);
+  }, [streamUrl]);
+
+  useEffect(() => {
+    if (hoverSec === null || !streamUrl) return;
+    const scrubVid = scrubVideoRef.current;
+    if (!scrubVid || scrubVid.readyState < 1) return;
+    const now = performance.now();
+    if (now - lastSeekIssueAtRef.current < 85 && scrubVid.seeking) return;
+    lastSeekIssueAtRef.current = now;
+    try {
+      const clamped = Math.max(0, Math.min(scrubVid.duration || safeDuration, hoverSec));
+      if (Math.abs(scrubVid.currentTime - clamped) > 0.15) {
+        scrubVid.currentTime = clamped;
+      }
+    } catch {
+      // Ignore unseekable transient stream states
+    }
+  }, [hoverSec, safeDuration, streamUrl]);
+
+  const paintPreviewFrame = () => {
+    const scrubVid = scrubVideoRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!scrubVid || !canvas || scrubVid.readyState < 2 || scrubVid.videoWidth === 0) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    try {
+      ctx.drawImage(scrubVid, 0, 0, canvas.width, canvas.height);
+      setHoverFrameReady(true);
+    } catch {
+      // Cross-origin frame protection fallback
+    }
+  };
 
   return (
     <div
@@ -103,7 +147,20 @@ export function PlayerControlsBar({
       }`}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Timeline Scrubber with Chapter Tick Marks & Hover Chapter Preview */}
+      {streamUrl && (
+        <video
+          ref={scrubVideoRef}
+          src={streamUrl}
+          muted
+          playsInline
+          preload="auto"
+          aria-hidden="true"
+          onSeeked={paintPreviewFrame}
+          className="hidden"
+        />
+      )}
+
+      {/* Timeline Scrubber with Live Frame Thumbnail & Chapter Tooltip */}
       <div
         className="relative mb-4 pt-3"
         onMouseMove={(e) => {
@@ -116,15 +173,31 @@ export function PlayerControlsBar({
         {hoverSec !== null && (
           <div
             style={{ left: `${hoverPct}%` }}
-            className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2.5 py-1 rounded-md bg-[#12141A]/95 border border-white/15 shadow-lg whitespace-nowrap text-[11px] flex items-center gap-1.5"
+            className="pointer-events-none absolute bottom-7 -translate-x-1/2 rounded-xl bg-[#12141A]/95 border border-white/20 shadow-2xl overflow-hidden w-40 z-30"
           >
-            <span className="font-mono-code tabular-nums text-white">{formatTime(hoverSec)}</span>
-            {hoverChapter && (
-              <>
-                <span className="text-white/30">·</span>
-                <span className="text-[#D1D5DB]">{hoverChapter.title}</span>
-              </>
-            )}
+            <div className="relative w-40 h-[90px] bg-[#08090B]">
+              <canvas
+                ref={previewCanvasRef}
+                width={160}
+                height={90}
+                className={`w-full h-full object-cover transition-opacity duration-150 ${
+                  hoverFrameReady ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
+              {!hoverFrameReady && (
+                <div className="absolute inset-0 flex items-center justify-center text-[10px] font-mono-code text-[#9CA3AF]">
+                  {formatTime(hoverSec)}
+                </div>
+              )}
+            </div>
+            <div className="px-2.5 py-1.5 flex items-center justify-between gap-1.5 text-[11px] border-t border-white/10">
+              <span className="font-mono-code tabular-nums text-white font-semibold shrink-0">
+                {formatTime(hoverSec)}
+              </span>
+              {hoverChapter && (
+                <span className="text-[#D1D5DB] truncate">{hoverChapter.title}</span>
+              )}
+            </div>
           </div>
         )}
 
@@ -223,6 +296,11 @@ export function PlayerControlsBar({
               onChange={(e) => onVolumeChange(Number(e.target.value))}
               className="hidden sm:block w-20 h-1 accent-white cursor-pointer"
             />
+            {audioBoost > 1 && (
+              <span className="hidden md:inline font-mono-code tabular-nums text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-200">
+                {Math.round(audioBoost * 100)}%
+              </span>
+            )}
           </div>
 
           <span className="font-mono-code tabular-nums text-xs text-[#D1D5DB] whitespace-nowrap shrink-0">

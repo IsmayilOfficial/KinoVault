@@ -40,6 +40,7 @@ interface CollectionsTabPanelProps {
   onDeleteCollection: (collectionId: string) => Promise<void>;
   onToggleCollectionItem: (collectionId: string, mediaId: string) => Promise<void>;
   onPlay: (item: MediaItem) => void;
+  onPlayAll?: (collection: CollectionItem) => void;
   onMoreInfo: (item: MediaItem) => void;
 }
 
@@ -51,6 +52,7 @@ export function CollectionsTabPanel({
   onDeleteCollection,
   onToggleCollectionItem,
   onPlay,
+  onPlayAll,
   onMoreInfo,
 }: CollectionsTabPanelProps) {
   const [formOpen, setFormOpen] = useState(false);
@@ -319,6 +321,16 @@ export function CollectionsTabPanel({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {onPlayAll && col.items.some((it) => !it.isUpcoming) && (
+                    <button
+                      type="button"
+                      onClick={() => onPlayAll(col)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#E50914] hover:bg-[#C80812] text-white transition-colors"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      Play All
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleCopyLink(col.id)}

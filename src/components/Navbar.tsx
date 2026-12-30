@@ -5,6 +5,7 @@ import {
   Clock,
   Film,
   LifeBuoy,
+  Lock,
   LogOut,
   RefreshCw,
   Search,
@@ -37,9 +38,11 @@ interface NavbarProps {
   onNavigate: (section: NavSection) => void;
   onApplyBrowsePreset: (preset: BrowsePreset) => void;
   activeProfile: UserProfile;
+  profiles?: UserProfile[];
   searchQuery: string;
   onSearchChange: (q: string) => void;
   onSwitchProfile: () => void;
+  onQuickSelectProfile?: (profile: UserProfile) => void;
   onOpenSupport: () => void;
   onOpenNotifications?: () => void;
   unreadNotificationsCount?: number;
@@ -143,9 +146,11 @@ export function Navbar({
   onNavigate,
   onApplyBrowsePreset,
   activeProfile,
+  profiles = [],
   searchQuery,
   onSearchChange,
   onSwitchProfile,
+  onQuickSelectProfile,
   onOpenSupport,
   onOpenNotifications,
   unreadNotificationsCount = 0,
@@ -598,6 +603,36 @@ export function Navbar({
                   Profile &amp; Watch History
                 </button>
 
+                {profiles.filter((p) => p.id !== activeProfile.id).length > 0 && onQuickSelectProfile && (
+                  <div className="py-1.5 border-b border-white/10">
+                    <div className="px-3.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                      Quick Switch Profile
+                    </div>
+                    {profiles
+                      .filter((p) => p.id !== activeProfile.id)
+                      .map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onQuickSelectProfile(p);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-3.5 py-1.5 text-xs text-[#D1D5DB] hover:text-white hover:bg-white/5"
+                        >
+                          <span className="inline-flex items-center gap-2 min-w-0">
+                            <ProfileAvatar name={p.name} avatarKey={p.avatarKey} size="sm" />
+                            <span className="truncate font-medium">{p.name}</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono-code text-[#9CA3AF] shrink-0">
+                            {p.hasPin && <Lock className="w-3 h-3 text-amber-300" />}
+                            {p.isKids ? 'KIDS' : p.maxRating}
+                          </span>
+                        </button>
+                      ))}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={() => {
@@ -607,7 +642,7 @@ export function Navbar({
                   className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs text-[#D1D5DB] hover:text-white hover:bg-white/5"
                 >
                   <Users className="w-3.5 h-3.5" />
-                  Switch Profile
+                  All Profiles &amp; Manage
                 </button>
 
                 <button

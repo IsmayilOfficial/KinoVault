@@ -1,15 +1,19 @@
-import { Bookmark, Check, Languages, Moon, X } from 'lucide-react';
+import { Bookmark, Check, Languages, Moon, Sliders, Volume2, X } from 'lucide-react';
 import type { AudioTrackOption, ChapterMarker, SubtitleTrackOption } from '../../types';
 import {
+  AUDIO_BOOST_OPTIONS,
   CAPTION_OPACITY_OPTIONS,
   CAPTION_SIZE_OPTIONS,
+  CINEMA_PRESET_OPTIONS,
   formatTime,
   getCaptionBgClass,
   getCaptionSizeClass,
   SLEEP_TIMER_OPTIONS,
+  type AudioBoostLevel,
   type CaptionBgOpacity,
   type CaptionSize,
   type CaptionStylePrefs,
+  type CinemaPreset,
   type SleepTimerMode,
 } from './playerTypes';
 
@@ -20,6 +24,8 @@ interface AudioSubtitlesMenuProps {
   activeAudioCode: string;
   selectedSubtitleCode: string;
   captionStyle: CaptionStylePrefs;
+  audioBoost: AudioBoostLevel;
+  cinemaPreset: CinemaPreset;
   autoPlayNext: boolean;
   ambientGlow: boolean;
   onToggleAutoPlayNext: () => void;
@@ -27,6 +33,8 @@ interface AudioSubtitlesMenuProps {
   onSelectAudio: (code: string) => void;
   onSelectSubtitle: (code: string) => void;
   onChangeCaptionStyle: (next: CaptionStylePrefs) => void;
+  onChangeAudioBoost: (next: AudioBoostLevel) => void;
+  onChangeCinemaPreset: (next: CinemaPreset) => void;
   onClose: () => void;
 }
 
@@ -37,6 +45,8 @@ export function AudioSubtitlesMenu({
   activeAudioCode,
   selectedSubtitleCode,
   captionStyle,
+  audioBoost,
+  cinemaPreset,
   autoPlayNext,
   ambientGlow,
   onToggleAutoPlayNext,
@@ -44,19 +54,21 @@ export function AudioSubtitlesMenu({
   onSelectAudio,
   onSelectSubtitle,
   onChangeCaptionStyle,
+  onChangeAudioBoost,
+  onChangeCinemaPreset,
   onClose,
 }: AudioSubtitlesMenuProps) {
   if (!open) return null;
   return (
     <div
       role="dialog"
-      aria-label="Audio, subtitles, and caption styling"
-      className="absolute right-0 bottom-14 z-30 w-[min(94vw,460px)] rounded-xl bg-[#12141A]/95 backdrop-blur-md border border-white/15 shadow-2xl p-4 space-y-4 max-h-[75vh] overflow-y-auto"
+      aria-label="Audio, subtitles, and cinema presets"
+      className="absolute right-0 bottom-14 z-30 w-[min(94vw,480px)] rounded-xl bg-[#12141A]/95 backdrop-blur-md border border-white/15 shadow-2xl p-4 space-y-4 max-h-[75vh] overflow-y-auto"
     >
       <div className="flex items-center justify-between border-b border-white/10 pb-2.5">
         <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-white">
           <Languages className="w-4 h-4 text-[#E50914]" />
-          Audio &amp; Subtitles
+          Audio, Subtitles &amp; Picture
         </div>
         <button
           type="button"
@@ -104,7 +116,7 @@ export function AudioSubtitlesMenu({
 
         <div>
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF] mb-2">
-            Subtitles (Saved)
+            Subtitles (WebVTT · Saved)
           </div>
           <div className="space-y-1 max-h-40 overflow-y-auto pr-1" role="menu" aria-label="Subtitle track options">
             <button
@@ -142,6 +154,57 @@ export function AudioSubtitlesMenu({
                 </button>
               );
             })}
+          </div>
+        </div>
+      </div>
+
+      {/* Audio Boost & Cinema Picture Presets */}
+      <div className="border-t border-white/10 pt-3 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              <Volume2 className="w-3.5 h-3.5 text-[#E50914]" />
+              Audio Boost
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {AUDIO_BOOST_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => onChangeAudioBoost(opt.value)}
+                  className={`py-1.5 rounded-md text-[11px] font-mono-code tabular-nums font-medium border transition-colors ${
+                    audioBoost === opt.value
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#08090B] border-white/10 text-[#D1D5DB] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+              <Sliders className="w-3.5 h-3.5 text-[#E50914]" />
+              Picture Preset
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {CINEMA_PRESET_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onChangeCinemaPreset(opt.id)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                    cinemaPreset === opt.id
+                      ? 'bg-[#E50914] border-[#E50914] text-white'
+                      : 'bg-[#08090B] border-white/10 text-[#D1D5DB] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>

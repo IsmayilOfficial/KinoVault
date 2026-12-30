@@ -280,6 +280,17 @@ export interface MediaBookmarkRecord {
   createdAt: number;
 }
 
+export interface SubtitleTrackRecord {
+  id: string;
+  accountId: string;
+  mediaId: string;
+  episodeId: string | null;
+  code: string;
+  label: string;
+  vttContent: string;
+  updatedAt: number;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -293,6 +304,7 @@ export interface StoreSchema {
   progress: ProgressRecord[];
   watchHistory: WatchHistoryRecord[];
   bookmarks: MediaBookmarkRecord[];
+  subtitles: SubtitleTrackRecord[];
   auditLogs: SecurityAuditRecord[];
   libraryActivity: MediaActivityRecord[];
   customMedia: CustomMediaRecord[];
@@ -320,6 +332,7 @@ const EMPTY_STORE: StoreSchema = {
   progress: [],
   watchHistory: [],
   bookmarks: [],
+  subtitles: [],
   auditLogs: [],
   libraryActivity: [],
   customMedia: [],
@@ -362,6 +375,7 @@ export function loadStore(): StoreSchema {
       progress: Array.isArray(parsed.progress) ? parsed.progress : [],
       watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],
       bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
+      subtitles: Array.isArray(parsed.subtitles) ? parsed.subtitles : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       libraryActivity: Array.isArray(parsed.libraryActivity) ? parsed.libraryActivity : [],
       customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],

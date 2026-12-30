@@ -3,6 +3,9 @@ import type { ChapterMarker } from '../../types';
 export type CaptionSize = 'sm' | 'md' | 'lg' | 'xl';
 export type CaptionBgOpacity = 0 | 50 | 80 | 100;
 
+export type AudioBoostLevel = 1 | 1.5 | 2;
+export type CinemaPreset = 'standard' | 'cinema' | 'vivid' | 'warm' | 'contrast';
+
 export interface CaptionStylePrefs {
   size: CaptionSize;
   bgOpacity: CaptionBgOpacity;
@@ -14,6 +17,26 @@ export interface StoredPlayerPrefs {
   volume: number;
   muted: boolean;
   captionStyle: CaptionStylePrefs;
+  audioBoost: AudioBoostLevel;
+  cinemaPreset: CinemaPreset;
+}
+
+export const AUDIO_BOOST_OPTIONS: { value: AudioBoostLevel; label: string }[] = [
+  { value: 1, label: '100%' },
+  { value: 1.5, label: '150%' },
+  { value: 2, label: '200%' },
+];
+
+export const CINEMA_PRESET_OPTIONS: { id: CinemaPreset; label: string; filter: string }[] = [
+  { id: 'standard', label: 'Standard', filter: 'none' },
+  { id: 'cinema', label: 'Cinema', filter: 'contrast(1.08) saturate(0.95) brightness(0.97)' },
+  { id: 'vivid', label: 'Vivid', filter: 'contrast(1.12) saturate(1.25) brightness(1.04)' },
+  { id: 'warm', label: 'Warm Film', filter: 'sepia(0.14) saturate(1.08) contrast(1.05)' },
+  { id: 'contrast', label: 'Noir High', filter: 'contrast(1.22) brightness(0.96) saturate(0.88)' },
+];
+
+export function getCinemaPresetFilter(preset: CinemaPreset): string {
+  return CINEMA_PRESET_OPTIONS.find((p) => p.id === preset)?.filter ?? 'none';
 }
 
 export const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
@@ -94,6 +117,8 @@ export function findActiveChapter(chapters: ChapterMarker[], currentTime: number
 
 const VALID_CAPTION_SIZES: CaptionSize[] = ['sm', 'md', 'lg', 'xl'];
 const VALID_OPACITIES: CaptionBgOpacity[] = [0, 50, 80, 100];
+const VALID_AUDIO_BOOSTS: AudioBoostLevel[] = [1, 1.5, 2];
+const VALID_CINEMA_PRESETS: CinemaPreset[] = ['standard', 'cinema', 'vivid', 'warm', 'contrast'];
 
 export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
   const fallback: StoredPlayerPrefs = {
@@ -102,6 +127,8 @@ export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
     volume: 0.8,
     muted: false,
     captionStyle: { size: 'md', bgOpacity: 80 },
+    audioBoost: 1,
+    cinemaPreset: 'standard',
   };
   if (!profileId) return fallback;
   try {
@@ -129,12 +156,22 @@ export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
           ? (rawOpacity as CaptionBgOpacity)
           : 80,
     };
+    const audioBoost =
+      typeof parsed.audioBoost === 'number' && VALID_AUDIO_BOOSTS.includes(parsed.audioBoost as AudioBoostLevel)
+        ? (parsed.audioBoost as AudioBoostLevel)
+        : 1;
+    const cinemaPreset =
+      parsed.cinemaPreset && VALID_CINEMA_PRESETS.includes(parsed.cinemaPreset)
+        ? parsed.cinemaPreset
+        : 'standard';
     return {
       playbackRate: rate,
       subtitleCode: sub,
       volume: vol,
       muted: Boolean(parsed.muted),
       captionStyle,
+      audioBoost,
+      cinemaPreset,
     };
   } catch {
     return fallback;
