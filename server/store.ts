@@ -96,7 +96,8 @@ export type MediaActivityAction =
   | 'updated'
   | 'deleted'
   | 'image_changed'
-  | 'video_uploaded';
+  | 'video_uploaded'
+  | 'comment_deleted';
 
 export interface MediaActivityFieldDiff {
   field: string;
@@ -175,6 +176,27 @@ export interface UserIssueRecord {
   resolvedAt: number | null;
 }
 
+export interface MediaCommentRecord {
+  id: string;
+  accountId: string;
+  mediaId: string;
+  mediaTitle: string;
+  profileId: string;
+  profileName: string;
+  avatarKey: AvatarKey;
+  body: string;
+  flaggedByProfileIds: string[];
+  createdAt: number;
+}
+
+export interface MediaRatingRecord {
+  accountId: string;
+  profileId: string;
+  mediaId: string;
+  rating: number;
+  updatedAt: number;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -188,6 +210,8 @@ export interface StoreSchema {
   libraryActivity: MediaActivityRecord[];
   customMedia: CustomMediaRecord[];
   userIssues: UserIssueRecord[];
+  comments: MediaCommentRecord[];
+  ratings: MediaRatingRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
@@ -206,6 +230,8 @@ const EMPTY_STORE: StoreSchema = {
   libraryActivity: [],
   customMedia: [],
   userIssues: [],
+  comments: [],
+  ratings: [],
 };
 
 function ensureDataDir(): void {
@@ -236,6 +262,8 @@ export function loadStore(): StoreSchema {
       libraryActivity: Array.isArray(parsed.libraryActivity) ? parsed.libraryActivity : [],
       customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],
       userIssues: Array.isArray(parsed.userIssues) ? parsed.userIssues : [],
+      comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+      ratings: Array.isArray(parsed.ratings) ? parsed.ratings : [],
     };
   } catch {
     return structuredClone(EMPTY_STORE);
@@ -334,6 +362,61 @@ export function ensureDemoHousehold(store: StoreSchema): AccountRecord {
             durationSeconds: 24,
             completed: true,
             watchedAt: now - 86400_000,
+          }
+        );
+        saveStore(store);
+      }
+    }
+    const existingAccountComments = store.comments.filter((c) => c.accountId === existing.id);
+    const existingAccountRatings = store.ratings.filter((r) => r.accountId === existing.id);
+    if (existingAccountComments.length === 0 && existingAccountRatings.length === 0) {
+      const primary = store.profiles.find((p) => p.accountId === existing.id && p.isPrimary);
+      const guest = store.profiles.find((p) => p.accountId === existing.id && p.name === 'Guest');
+      const kids = store.profiles.find((p) => p.accountId === existing.id && p.isKids);
+      if (primary && guest && kids) {
+        const now = Date.now();
+        store.ratings.push(
+          { accountId: existing.id, profileId: primary.id, mediaId: 'meridian-nine', rating: 5, updatedAt: now - 3200_000 },
+          { accountId: existing.id, profileId: guest.id, mediaId: 'meridian-nine', rating: 4, updatedAt: now - 2500_000 },
+          { accountId: existing.id, profileId: primary.id, mediaId: 'velvet-alibi', rating: 4, updatedAt: now - 6000_000 },
+          { accountId: existing.id, profileId: kids.id, mediaId: 'clockwork-harbor', rating: 5, updatedAt: now - 4000_000 }
+        );
+        store.comments.push(
+          {
+            id: crypto.randomUUID(),
+            accountId: existing.id,
+            mediaId: 'meridian-nine',
+            mediaTitle: 'Meridian Nine',
+            profileId: primary.id,
+            profileName: primary.name,
+            avatarKey: primary.avatarKey,
+            body: 'The orbital sound design and pacing in the final act feel genuinely theatrical.',
+            flaggedByProfileIds: [],
+            createdAt: now - 3100_000,
+          },
+          {
+            id: crypto.randomUUID(),
+            accountId: existing.id,
+            mediaId: 'velvet-alibi',
+            mediaTitle: 'The Velvet Alibi',
+            profileId: guest.id,
+            profileName: guest.name,
+            avatarKey: guest.avatarKey,
+            body: 'Great noir atmosphere! Watch out for the harbor twist around the midpoint.',
+            flaggedByProfileIds: [primary.id],
+            createdAt: now - 2000_000,
+          },
+          {
+            id: crypto.randomUUID(),
+            accountId: existing.id,
+            mediaId: 'clockwork-harbor',
+            mediaTitle: 'Clockwork Harbor',
+            profileId: kids.id,
+            profileName: kids.name,
+            avatarKey: kids.avatarKey,
+            body: 'The brass submarine and lighthouse finale were amazing!',
+            flaggedByProfileIds: [],
+            createdAt: now - 3800_000,
           }
         );
         saveStore(store);
@@ -505,6 +588,52 @@ export function ensureDemoHousehold(store: StoreSchema): AccountRecord {
       createdAt: now - 172_800_000,
       updatedAt: now - 86_400_000,
       resolvedAt: now - 86_400_000,
+    }
+  );
+
+  store.ratings.push(
+    { accountId, profileId: primaryProfileId, mediaId: 'meridian-nine', rating: 5, updatedAt: now - 3200_000 },
+    { accountId, profileId: guestProfileId, mediaId: 'meridian-nine', rating: 4, updatedAt: now - 2500_000 },
+    { accountId, profileId: primaryProfileId, mediaId: 'velvet-alibi', rating: 4, updatedAt: now - 6000_000 },
+    { accountId, profileId: kidsProfileId, mediaId: 'clockwork-harbor', rating: 5, updatedAt: now - 4000_000 }
+  );
+
+  store.comments.push(
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      mediaId: 'meridian-nine',
+      mediaTitle: 'Meridian Nine',
+      profileId: primaryProfileId,
+      profileName: 'Alex',
+      avatarKey: 'crimson',
+      body: 'The orbital sound design and pacing in the final act feel genuinely theatrical.',
+      flaggedByProfileIds: [],
+      createdAt: now - 3100_000,
+    },
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      mediaId: 'velvet-alibi',
+      mediaTitle: 'The Velvet Alibi',
+      profileId: guestProfileId,
+      profileName: 'Guest',
+      avatarKey: 'cobalt',
+      body: 'Great noir atmosphere! Watch out for the harbor twist around the midpoint.',
+      flaggedByProfileIds: [primaryProfileId],
+      createdAt: now - 2000_000,
+    },
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      mediaId: 'clockwork-harbor',
+      mediaTitle: 'Clockwork Harbor',
+      profileId: kidsProfileId,
+      profileName: 'Kids',
+      avatarKey: 'amber',
+      body: 'The brass submarine and lighthouse finale were amazing!',
+      flaggedByProfileIds: [],
+      createdAt: now - 3800_000,
     }
   );
 

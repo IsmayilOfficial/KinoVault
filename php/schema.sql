@@ -158,7 +158,7 @@ CREATE TABLE media_activity_log (
     user_id CHAR(36) NOT NULL,
     admin_account_id CHAR(36) NOT NULL,
     admin_profile_name VARCHAR(32) NOT NULL,
-    action_type ENUM('added','updated','deleted','image_changed','video_uploaded') NOT NULL,
+    action_type ENUM('added','updated','deleted','image_changed','video_uploaded','comment_deleted') NOT NULL,
     media_id VARCHAR(64) NULL,
     media_title VARCHAR(180) NOT NULL,
     summary VARCHAR(255) NOT NULL,
@@ -171,4 +171,45 @@ CREATE TABLE media_activity_log (
     INDEX idx_activity_user_time (user_id, created_at DESC),
     INDEX idx_activity_user_action (user_id, action_type, created_at DESC)
 ) ENGINE=InnoDB;
+
+CREATE TABLE media_comments (
+    id CHAR(36) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    profile_id CHAR(36) NOT NULL,
+    profile_name VARCHAR(32) NOT NULL,
+    avatar_key ENUM('crimson','obsidian','cobalt','amber','emerald','silver') NOT NULL DEFAULT 'crimson',
+    media_id VARCHAR(64) NOT NULL,
+    media_title VARCHAR(180) NOT NULL,
+    body VARCHAR(600) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_comment_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_comment_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_comment_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_comment_user_media (user_id, media_id, created_at DESC),
+    INDEX idx_comment_user_time (user_id, created_at DESC)
+) ENGINE=InnoDB;
+
+CREATE TABLE media_comment_flags (
+    comment_id CHAR(36) NOT NULL,
+    profile_id CHAR(36) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (comment_id, profile_id),
+    CONSTRAINT fk_flag_comment FOREIGN KEY (comment_id) REFERENCES media_comments(id) ON DELETE CASCADE,
+    CONSTRAINT fk_flag_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE media_ratings (
+    user_id CHAR(36) NOT NULL,
+    profile_id CHAR(36) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    rating TINYINT UNSIGNED NOT NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (profile_id, media_id),
+    CONSTRAINT fk_rating_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rating_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_rating_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    CONSTRAINT chk_rating_range CHECK (rating BETWEEN 1 AND 5),
+    INDEX idx_rating_user_media (user_id, media_id)
+) ENGINE=InnoDB;
+
 

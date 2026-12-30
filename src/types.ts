@@ -106,6 +106,8 @@ export interface MediaItem {
   releaseDateLabel?: string | null;
   releaseStatus?: ReleaseStatus | null;
   isCustom?: boolean;
+  averageRating?: number | null;
+  ratingCount?: number;
 }
 
 export interface CatalogResponse {
@@ -219,7 +221,8 @@ export type MediaActivityAction =
   | 'updated'
   | 'deleted'
   | 'image_changed'
-  | 'video_uploaded';
+  | 'video_uploaded'
+  | 'comment_deleted';
 
 export interface MediaActivityFieldDiff {
   field: string;
@@ -251,10 +254,45 @@ export interface MediaActivityCounts {
   deleted: number;
   image_changed: number;
   video_uploaded: number;
+  comment_deleted: number;
 }
 
 export interface MediaActivityResponse {
   entries: MediaActivityItem[];
   counts: MediaActivityCounts;
 }
+
+export interface MediaRatingSummary {
+  averageRating: number | null;
+  ratingCount: number;
+  userRating: number | null;
+}
+
+export interface MediaCommentItem {
+  id: string;
+  mediaId: string;
+  mediaTitle: string;
+  profileId: string;
+  profileName: string;
+  avatarKey: AvatarKey;
+  body: string;
+  flaggedCount: number;
+  hasFlagged: boolean;
+  canDelete: boolean;
+  createdAt: number;
+}
+
+export interface MediaCommentsResponse {
+  comments: MediaCommentItem[];
+  rating: MediaRatingSummary;
+}
+
+export interface AdminCommentsResponse {
+  comments: MediaCommentItem[];
+  counts: {
+    all: number;
+    flagged: number;
+  };
+}
+
 

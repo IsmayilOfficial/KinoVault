@@ -4,6 +4,7 @@ import {
   Check,
   Languages,
   Maximize,
+  MessageSquareWarning,
   Minimize,
   Pause,
   Play,
@@ -20,8 +21,11 @@ import type { AudioTrackOption, MediaItem, StreamTicketResponse, SubtitleTrackOp
 
 interface VideoPlayerModalProps {
   item: MediaItem;
+  nextItem?: MediaItem | null;
   onClose: () => void;
   onProgressUpdated: (mediaId: string, positionSeconds: number) => void;
+  onPlayNext?: (item: MediaItem) => void;
+  onReportIssue?: (item: MediaItem) => void;
 }
 
 function formatTime(sec: number): string {
@@ -31,7 +35,14 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-export function VideoPlayerModal({ item, onClose, onProgressUpdated }: VideoPlayerModalProps) {
+export function VideoPlayerModal({
+  item,
+  nextItem = null,
+  onClose,
+  onProgressUpdated,
+  onPlayNext,
+  onReportIssue,
+}: VideoPlayerModalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
@@ -72,13 +83,30 @@ export function VideoPlayerModal({ item, onClose, onProgressUpdated }: VideoPlay
   const [selectedAudioCode, setSelectedAudioCode] = useState<string>(audioTracks[0]?.code ?? 'en');
   const [selectedSubtitleCode, setSelectedSubtitleCode] = useState<string>('off');
   const [trackMenuOpen, setTrackMenuOpen] = useState(false);
+  const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
 
-  // Reset selected audio/subtitle tracks when switching media titles
+  // Reset selected audio/subtitle tracks & Up Next state when switching media titles
   useEffect(() => {
     setSelectedAudioCode(audioTracks[0]?.code ?? 'en');
     setSelectedSubtitleCode('off');
     setTrackMenuOpen(false);
-  }, [item.id, audioTracks]);
+    setUpNextCountdown(null);
+    setCurrentTime(item.progressSeconds || 0);
+  }, [item.id, item.progressSeconds, audioTracks]);
+
+  // Tick down Up Next countdown once playback finishes
+  useEffect(() => {
+    if (upNextCountdown === null || !nextItem || !onPlayNext) return;
+    if (upNextCountdown <= 0) {
+      setUpNextCountdown(null);
+      onPlayNext(nextItem);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setUpNextCountdown((prev) => (prev === null ? null : prev - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextItem, onPlayNext, upNextCountdown]);
 
   const activeAudioTrack = useMemo(
     () => audioTracks.find((t) => t.code === selectedAudioCode) ?? audioTracks[0],
@@ -295,15 +323,35 @@ export function VideoPlayerModal({ item, onClose, onProgressUpdated }: VideoPlay
           Back to KinoVault
         </button>
 
-        <div className="text-right">
-          <div className="font-display text-sm sm:text-base font-semibold text-white">{item.title}</div>
-          <div className="text-xs text-[#9CA3AF] inline-flex items-center gap-1.5 flex-wrap justify-end">
-            <Shield className="w-3 h-3 text-emerald-400" />
-            <span>
-              Signed License · {item.quality} · {activeAudioTrack?.label ?? item.audio}
-              {activeAudioTrack?.channelFormat ? ` (${activeAudioTrack.channelFormat})` : ''}
-              {activeSubtitleTrack ? ` · Sub: ${activeSubtitleTrack.label}` : ''}
-            </span>
+        <div className="flex items-center gap-3">
+          {onReportIssue && (
+            <button
+              type="button"
+              onClick={() => {
+                const vid = videoRef.current;
+                if (vid && !vid.paused) vid.pause();
+                if (vid && streamUrl) void persistProgress(vid.currentTime);
+                setUpNextCountdown(null);
+                onReportIssue(item);
+              }}
+              aria-label={`Report an issue with ${item.title}`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-black/55 hover:bg-black/80 border border-white/15 text-xs font-medium text-[#E5E7EB] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <MessageSquareWarning className="w-3.5 h-3.5 text-[#E50914]" />
+              <span className="hidden sm:inline">Report Issue</span>
+            </button>
+          )}
+
+          <div className="text-right">
+            <div className="font-display text-sm sm:text-base font-semibold text-white">{item.title}</div>
+            <div className="text-xs text-[#9CA3AF] inline-flex items-center gap-1.5 flex-wrap justify-end">
+              <Shield className="w-3 h-3 text-emerald-400" />
+              <span>
+                Signed License · {item.quality} · {activeAudioTrack?.label ?? item.audio}
+                {activeAudioTrack?.channelFormat ? ` (${activeAudioTrack.channelFormat})` : ''}
+                {activeSubtitleTrack ? ` · Sub: ${activeSubtitleTrack.label}` : ''}
+              </span>
+            </div>
           </div>
         </div>
       </div>
@@ -334,6 +382,7 @@ export function VideoPlayerModal({ item, onClose, onProgressUpdated }: VideoPlay
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onPlay={() => {
               setPlaying(true);
+              setUpNextCountdown(null);
               scheduleHideControls();
             }}
             onPause={() => {
@@ -344,6 +393,9 @@ export function VideoPlayerModal({ item, onClose, onProgressUpdated }: VideoPlay
               setPlaying(false);
               setControlsVisible(true);
               void persistProgress(duration);
+              if (nextItem && onPlayNext) {
+                setUpNextCountdown(10);
+              }
             }}
             onError={() => {
               setStreamError('Stream license expired or unauthorized for this profile.');
@@ -388,6 +440,63 @@ export function VideoPlayerModal({ item, onClose, onProgressUpdated }: VideoPlay
               >
                 Return to Library
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* Up Next 10-Second Auto-Play Countdown Overlay */}
+        {upNextCountdown !== null && nextItem && onPlayNext && !streamError && (
+          <div
+            className="absolute inset-0 z-30 flex items-end sm:items-center justify-center sm:justify-end bg-black/65 p-6 sm:p-10"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-full max-w-sm bg-[#12141A]/95 backdrop-blur-md border border-white/15 rounded-2xl overflow-hidden shadow-2xl">
+              <div className="relative aspect-video w-full bg-[#08090B]">
+                <img
+                  src={nextItem.backdropUrl}
+                  alt={nextItem.title}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#12141A] via-[#12141A]/35 to-transparent" />
+                <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-black/80 border border-white/15 font-mono-code tabular-nums text-[11px] text-white">
+                  Up Next in {upNextCountdown}s
+                </span>
+              </div>
+              <div className="p-5 space-y-3">
+                <div>
+                  <h3 className="font-display text-lg font-bold text-white">{nextItem.title}</h3>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">
+                    {nextItem.year} · {nextItem.maturityRating} · {nextItem.durationLabel}
+                  </p>
+                </div>
+                <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
+                  <div
+                    className="h-full bg-[#E50914] transition-all duration-1000 ease-linear"
+                    style={{ width: `${Math.max(0, Math.min(100, ((10 - upNextCountdown) / 10) * 100))}%` }}
+                  />
+                </div>
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setUpNextCountdown(null);
+                      onPlayNext(nextItem);
+                    }}
+                    className="flex-1 px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Play Now
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUpNextCountdown(null)}
+                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-medium transition-colors"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         )}

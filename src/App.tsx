@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Film, Loader2, RotateCcw, Search } from 'lucide-react';
 import { AdminStudioView } from './components/AdminStudioView';
 import { AuthGate } from './components/AuthGate';
+import { BrowseSavedBar, type SavedBrowseFilter } from './components/BrowseSavedBar';
 import { CinemaCard } from './components/CinemaCard';
 import { CinemaRow } from './components/CinemaRow';
 import { HeroBanner } from './components/HeroBanner';
@@ -70,9 +71,138 @@ export default function App() {
   });
   const [adminIssuesNonce, setAdminIssuesNonce] = useState(0);
   const [selectedBrowseIndex, setSelectedBrowseIndex] = useState<number | null>(null);
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const [savedFilters, setSavedFilters] = useState<SavedBrowseFilter[]>([]);
 
   const browseGridRef = useRef<HTMLDivElement>(null);
   const browseSearchInputRef = useRef<HTMLInputElement>(null);
+
+  const recentSearchesKey = activeProfile ? `kv_recent_searches_${activeProfile.id}` : null;
+  const savedFiltersKey = activeProfile ? `kv_saved_filters_${activeProfile.id}` : null;
+
+  useEffect(() => {
+    if (!recentSearchesKey || !savedFiltersKey) {
+      setRecentSearches([]);
+      setSavedFilters([]);
+      return;
+    }
+    try {
+      const rawSearches = window.localStorage.getItem(recentSearchesKey);
+      const parsedSearches = rawSearches ? JSON.parse(rawSearches) : [];
+      setRecentSearches(Array.isArray(parsedSearches) ? parsedSearches.slice(0, 6) : []);
+    } catch {
+      setRecentSearches([]);
+    }
+    try {
+      const rawFilters = window.localStorage.getItem(savedFiltersKey);
+      const parsedFilters = rawFilters ? JSON.parse(rawFilters) : [];
+      setSavedFilters(Array.isArray(parsedFilters) ? parsedFilters.slice(0, 8) : []);
+    } catch {
+      setSavedFilters([]);
+    }
+  }, [recentSearchesKey, savedFiltersKey]);
+
+  const recordRecentSearch = useCallback(
+    (raw: string) => {
+      const cleaned = raw.trim().slice(0, 64);
+      if (cleaned.length < 2 || !recentSearchesKey) return;
+      setRecentSearches((prev) => {
+        const next = [cleaned, ...prev.filter((t) => t.toLowerCase() !== cleaned.toLowerCase())].slice(0, 6);
+        try {
+          window.localStorage.setItem(recentSearchesKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
+      });
+    },
+    [recentSearchesKey]
+  );
+
+  const removeRecentSearch = useCallback(
+    (term: string) => {
+      if (!recentSearchesKey) return;
+      setRecentSearches((prev) => {
+        const next = prev.filter((t) => t !== term);
+        try {
+          window.localStorage.setItem(recentSearchesKey, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    [recentSearchesKey]
+  );
+
+  const clearRecentSearches = useCallback(() => {
+    if (!recentSearchesKey) return;
+    setRecentSearches([]);
+    try {
+      window.localStorage.removeItem(recentSearchesKey);
+    } catch {
+      // Ignore
+    }
+  }, [recentSearchesKey]);
+
+  const saveCurrentBrowseFilter = useCallback(
+    (name: string) => {
+      if (!savedFiltersKey) return;
+      const preset: SavedBrowseFilter = {
+        id: `${Date.now()}`,
+        name: name.slice(0, 32),
+        type: selectedType,
+        genre: selectedGenre,
+        country: selectedCountry,
+        year: selectedYear,
+        status: selectedStatus,
+        sort: browseSort,
+        q: searchQuery.trim(),
+      };
+      setSavedFilters((prev) => {
+        const next = [preset, ...prev.filter((f) => f.name.toLowerCase() !== preset.name.toLowerCase())].slice(0, 8);
+        try {
+          window.localStorage.setItem(savedFiltersKey, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    [browseSort, savedFiltersKey, searchQuery, selectedCountry, selectedGenre, selectedStatus, selectedType, selectedYear]
+  );
+
+  const removeSavedFilter = useCallback(
+    (id: string) => {
+      if (!savedFiltersKey) return;
+      setSavedFilters((prev) => {
+        const next = prev.filter((f) => f.id !== id);
+        try {
+          window.localStorage.setItem(savedFiltersKey, JSON.stringify(next));
+        } catch {
+          // Ignore
+        }
+        return next;
+      });
+    },
+    [savedFiltersKey]
+  );
+
+  const applySavedFilter = useCallback((preset: SavedBrowseFilter) => {
+    setSelectedType(preset.type);
+    setSelectedGenre(preset.genre);
+    setSelectedCountry(preset.country);
+    setSelectedYear(preset.year);
+    setSelectedStatus(preset.status);
+    setBrowseSort(preset.sort);
+    setSearchQuery(preset.q);
+    setBrowseHeadingLabel(preset.name);
+    setBrowseAppend(false);
+    setBrowsePage(1);
+    if (preset.q) {
+      recordRecentSearch(preset.q);
+    }
+  }, [recordRecentSearch]);
 
   const syncAuthState = useCallback(async () => {
     try {
@@ -346,6 +476,17 @@ export default function App() {
     setBrowseItems(updateList);
   }
 
+  function handleRatingUpdated(mediaId: string, averageRating: number | null, ratingCount: number) {
+    const updateList = (list: MediaItem[]) =>
+      list.map((m) => (m.id === mediaId ? { ...m, averageRating, ratingCount } : m));
+    setCatalog(updateList);
+    setUpcomingItems(updateList);
+    setBrowseItems(updateList);
+    setDetailItem((prev) =>
+      prev && prev.id === mediaId ? { ...prev, averageRating, ratingCount } : prev
+    );
+  }
+
   // Clear keyboard selection when switching views or changing filter/search/page parameters
   useEffect(() => {
     if (!browseAppend) {
@@ -554,6 +695,15 @@ export default function App() {
     );
   }, [catalog]);
 
+  const nextUpItem = useMemo(() => {
+    if (!playingItem) return null;
+    const candidates = catalog.filter((c) => c.id !== playingItem.id && !c.isUpcoming);
+    if (candidates.length === 0) return null;
+    const currentGenres = new Set(playingItem.genres);
+    const sameGenre = candidates.find((c) => c.genres.some((g) => currentGenres.has(g)));
+    return sameGenre ?? candidates[0];
+  }, [catalog, playingItem]);
+
   if (booting) {
     return (
       <div className="min-h-screen bg-[#08090B] flex items-center justify-center text-sm text-[#9CA3AF]">
@@ -689,6 +839,16 @@ export default function App() {
                       setSearchQuery(e.target.value);
                       setBrowseAppend(false);
                       setBrowsePage(1);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && searchQuery.trim().length >= 2) {
+                        recordRecentSearch(searchQuery);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (searchQuery.trim().length >= 2) {
+                        recordRecentSearch(searchQuery);
+                      }
                     }}
                     placeholder="Title, director, country..."
                     aria-label="Search movies and shows"
@@ -867,6 +1027,30 @@ export default function App() {
                   )}
                 </div>
               </div>
+              <BrowseSavedBar
+                recentSearches={recentSearches}
+                savedFilters={savedFilters}
+                hasActiveFilters={
+                  selectedGenre !== 'All Titles' ||
+                  selectedType !== 'all' ||
+                  selectedCountry !== 'all' ||
+                  selectedYear !== 'all' ||
+                  selectedStatus !== 'all' ||
+                  browseSort !== 'featured' ||
+                  searchQuery.trim() !== ''
+                }
+                onSelectSearch={(term) => {
+                  setSearchQuery(term);
+                  recordRecentSearch(term);
+                  setBrowseAppend(false);
+                  setBrowsePage(1);
+                }}
+                onRemoveSearch={removeRecentSearch}
+                onClearSearches={clearRecentSearches}
+                onSaveFilter={saveCurrentBrowseFilter}
+                onApplySavedFilter={applySavedFilter}
+                onRemoveSavedFilter={removeSavedFilter}
+              />
               {/* Compact Keyboard Shortcut Hint Strip */}
               <div
                 aria-label="Browse keyboard shortcuts"
@@ -1188,18 +1372,27 @@ export default function App() {
       {detailItem && (
         <TitleDetailModal
           item={detailItem}
+          catalogItems={[...catalog, ...upcomingItems]}
           onClose={() => setDetailItem(null)}
           onPlay={setPlayingItem}
           onToggleWatchlist={handleToggleWatchlist}
           onReportIssue={(item) => setSupportModalState({ open: true, preselectedMedia: item })}
+          onSelectRelated={(rel) => setDetailItem(rel)}
+          onRatingUpdated={handleRatingUpdated}
         />
       )}
 
       {playingItem && (
         <VideoPlayerModal
           item={playingItem}
+          nextItem={nextUpItem}
           onClose={() => setPlayingItem(null)}
           onProgressUpdated={handleProgressUpdated}
+          onPlayNext={(next) => setPlayingItem(next)}
+          onReportIssue={(item) => {
+            setPlayingItem(null);
+            setSupportModalState({ open: true, preselectedMedia: item });
+          }}
         />
       )}
 

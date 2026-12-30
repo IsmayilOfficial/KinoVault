@@ -69,6 +69,7 @@ import {
   type MediaActivityAction,
   type MediaActivityFieldDiff,
   type MediaActivityRecord,
+  type MediaCommentRecord,
   type ProfileRecord,
   type SessionRecord,
   type StoreSchema,
@@ -160,6 +161,23 @@ function findAnyAccountMediaById(accountId: string, mediaId: string, store: Stor
 
 const authRateLimiter = new SlidingRateLimiter(15, 15 * 60 * 1000);
 const apiRateLimiter = new SlidingRateLimiter(240, 60 * 1000);
+const commentRateLimiter = new SlidingRateLimiter(12, 60 * 1000);
+
+function summarizeRatingsForMedia(
+  store: StoreSchema,
+  accountId: string,
+  mediaId: string,
+  profileId?: string
+): { averageRating: number | null; ratingCount: number; userRating: number | null } {
+  const entries = store.ratings.filter((r) => r.accountId === accountId && r.mediaId === mediaId);
+  if (entries.length === 0) {
+    return { averageRating: null, ratingCount: 0, userRating: null };
+  }
+  const sum = entries.reduce((acc, r) => acc + r.rating, 0);
+  const averageRating = Math.round((sum / entries.length) * 10) / 10;
+  const mine = profileId ? entries.find((r) => r.profileId === profileId)?.rating ?? null : null;
+  return { averageRating, ratingCount: entries.length, userRating: mine };
+}
 
 const DUMMY_PASSWORD_HASH = hashSecret('TimingNormalizationDummy!99');
 
@@ -1069,6 +1087,7 @@ async function startServer(): Promise<void> {
 
     const serializeItem = (item: MediaItem) => {
       const prog = progressMap.get(item.id);
+      const ratingStats = summarizeRatingsForMedia(store, req.auth!.account.id, item.id, profile.id);
       return {
         id: item.id,
         mediaType: item.mediaType,
@@ -1102,6 +1121,8 @@ async function startServer(): Promise<void> {
         releaseDateLabel: item.releaseDateLabel ?? null,
         releaseStatus: item.releaseStatus ?? null,
         isCustom: Boolean(item.isCustom),
+        averageRating: ratingStats.averageRating,
+        ratingCount: ratingStats.ratingCount,
       };
     };
 
@@ -1135,40 +1156,45 @@ async function startServer(): Promise<void> {
       isRatingAllowed(item.maturityRating, profile.maxRating)
     );
 
-    const items = allowedUpcoming.map((item) => ({
-      id: item.id,
-      mediaType: item.mediaType,
-      seasonsLabel: item.seasonsLabel ?? null,
-      title: item.title,
-      tagline: item.tagline,
-      synopsis: item.synopsis,
-      explanation: item.explanation ?? '',
-      director: item.director,
-      cast: item.cast,
-      year: item.year,
-      country: item.country,
-      durationLabel: item.durationLabel,
-      durationSeconds: item.durationSeconds,
-      maturityRating: item.maturityRating,
-      genres: item.genres,
-      quality: item.quality,
-      audio: item.audio,
-      audioTracks: resolveAudioTracks(item),
-      subtitleTracks: resolveSubtitleTracks(item),
-      backdropUrl: item.backdropUrl,
-      featured: false,
-      trendingRank: null,
-      viewCount: item.viewCount ?? 0,
-      popularityScore: item.popularityScore ?? 0,
-      inWatchlist: watchlistIds.has(item.id),
-      isFavorite: favoriteIds.has(item.id),
-      progressSeconds: 0,
-      lastWatchedAt: 0,
-      isUpcoming: true,
-      releaseDateLabel: item.releaseDateLabel ?? 'Coming Soon',
-      releaseStatus: item.releaseStatus ?? 'announcement',
-      isCustom: Boolean(item.isCustom),
-    }));
+    const items = allowedUpcoming.map((item) => {
+      const ratingStats = summarizeRatingsForMedia(store, req.auth!.account.id, item.id, profile.id);
+      return {
+        id: item.id,
+        mediaType: item.mediaType,
+        seasonsLabel: item.seasonsLabel ?? null,
+        title: item.title,
+        tagline: item.tagline,
+        synopsis: item.synopsis,
+        explanation: item.explanation ?? '',
+        director: item.director,
+        cast: item.cast,
+        year: item.year,
+        country: item.country,
+        durationLabel: item.durationLabel,
+        durationSeconds: item.durationSeconds,
+        maturityRating: item.maturityRating,
+        genres: item.genres,
+        quality: item.quality,
+        audio: item.audio,
+        audioTracks: resolveAudioTracks(item),
+        subtitleTracks: resolveSubtitleTracks(item),
+        backdropUrl: item.backdropUrl,
+        featured: false,
+        trendingRank: null,
+        viewCount: item.viewCount ?? 0,
+        popularityScore: item.popularityScore ?? 0,
+        inWatchlist: watchlistIds.has(item.id),
+        isFavorite: favoriteIds.has(item.id),
+        progressSeconds: 0,
+        lastWatchedAt: 0,
+        isUpcoming: true,
+        releaseDateLabel: item.releaseDateLabel ?? 'Coming Soon',
+        releaseStatus: item.releaseStatus ?? 'announcement',
+        isCustom: Boolean(item.isCustom),
+        averageRating: ratingStats.averageRating,
+        ratingCount: ratingStats.ratingCount,
+      };
+    });
 
     res.json({
       items,
@@ -1811,6 +1837,7 @@ async function startServer(): Promise<void> {
     'deleted',
     'image_changed',
     'video_uploaded',
+    'comment_deleted',
   ];
 
   const summarizeActivityCounts = (entries: MediaActivityRecord[]) => {
@@ -1821,6 +1848,7 @@ async function startServer(): Promise<void> {
       deleted: 0,
       image_changed: 0,
       video_uploaded: 0,
+      comment_deleted: 0,
     };
     for (const entry of entries) {
       counts[entry.action] += 1;
@@ -2432,6 +2460,278 @@ async function startServer(): Promise<void> {
       'ISSUE_DELETED',
       `Admin "${activeProfile!.name}" deleted issue "${target.subject}".`
     );
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // Household Viewer Comments, Ratings & Moderation (maturity-gated & CSRF-protected)
+  const serializeComment = (c: MediaCommentRecord, activeProfile: ProfileRecord) => {
+    const isAdmin = activeProfile.isPrimary && !activeProfile.isKids;
+    return {
+      id: c.id,
+      mediaId: c.mediaId,
+      mediaTitle: c.mediaTitle,
+      profileId: c.profileId,
+      profileName: c.profileName,
+      avatarKey: c.avatarKey,
+      body: c.body,
+      flaggedCount: c.flaggedByProfileIds.length,
+      hasFlagged: c.flaggedByProfileIds.includes(activeProfile.id),
+      canDelete: isAdmin || c.profileId === activeProfile.id,
+      createdAt: c.createdAt,
+    };
+  };
+
+  app.get('/api/media/:mediaId/comments', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, activeProfile!.maxRating)) {
+      res.status(403).json({ error: 'This title exceeds the active profile maturity rating.' });
+      return;
+    }
+
+    const comments = store.comments
+      .filter((c) => c.accountId === account.id && c.mediaId === media.id)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((c) => serializeComment(c, activeProfile!));
+    const rating = summarizeRatingsForMedia(store, account.id, media.id, activeProfile!.id);
+    res.json({ comments, rating });
+  });
+
+  app.post('/api/media/:mediaId/comments', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    if (!commentRateLimiter.check(`comment:${account.id}:${activeProfile!.id}`)) {
+      res.status(429).json({ error: 'You are posting comments too quickly. Please wait a moment.' });
+      return;
+    }
+
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, activeProfile!.maxRating)) {
+      res.status(403).json({ error: 'This title exceeds the active profile maturity rating.' });
+      return;
+    }
+
+    const body = sanitizeDisplayText(req.body?.body, 600);
+    if (body.length < 2) {
+      res.status(400).json({ error: 'Please write at least 2 characters for your comment.' });
+      return;
+    }
+
+    const comment: MediaCommentRecord = {
+      id: crypto.randomUUID(),
+      accountId: account.id,
+      mediaId: media.id,
+      mediaTitle: media.title,
+      profileId: activeProfile!.id,
+      profileName: activeProfile!.name,
+      avatarKey: activeProfile!.avatarKey,
+      body,
+      flaggedByProfileIds: [],
+      createdAt: Date.now(),
+    };
+    store.comments.unshift(comment);
+    saveStore(store);
+    res.status(201).json({ comment: serializeComment(comment, activeProfile!) });
+  });
+
+  app.put('/api/media/:mediaId/rating', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, activeProfile!.maxRating)) {
+      res.status(403).json({ error: 'This title exceeds the active profile maturity rating.' });
+      return;
+    }
+
+    const rawRating = req.body?.rating;
+    if (rawRating === null || rawRating === 0) {
+      store.ratings = store.ratings.filter(
+        (r) => !(r.accountId === account.id && r.profileId === activeProfile!.id && r.mediaId === media.id)
+      );
+      saveStore(store);
+      res.json({ rating: summarizeRatingsForMedia(store, account.id, media.id, activeProfile!.id) });
+      return;
+    }
+
+    const parsed = Number(rawRating);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5) {
+      res.status(400).json({ error: 'Rating must be an integer between 1 and 5.' });
+      return;
+    }
+
+    const existing = store.ratings.find(
+      (r) => r.accountId === account.id && r.profileId === activeProfile!.id && r.mediaId === media.id
+    );
+    if (existing) {
+      existing.rating = parsed;
+      existing.updatedAt = Date.now();
+    } else {
+      store.ratings.push({
+        accountId: account.id,
+        profileId: activeProfile!.id,
+        mediaId: media.id,
+        rating: parsed,
+        updatedAt: Date.now(),
+      });
+    }
+    saveStore(store);
+    res.json({ rating: summarizeRatingsForMedia(store, account.id, media.id, activeProfile!.id) });
+  });
+
+  app.post('/api/media/:mediaId/comments/:commentId/flag', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media || !isRatingAllowed(media.maturityRating, activeProfile!.maxRating)) {
+      res.status(403).json({ error: 'Not authorized to interact with this title.' });
+      return;
+    }
+
+    const comment = store.comments.find(
+      (c) => c.id === req.params.commentId && c.accountId === account.id && c.mediaId === media.id
+    );
+    if (!comment) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+
+    const idx = comment.flaggedByProfileIds.indexOf(activeProfile!.id);
+    if (idx >= 0) {
+      comment.flaggedByProfileIds.splice(idx, 1);
+    } else {
+      comment.flaggedByProfileIds.push(activeProfile!.id);
+    }
+    saveStore(store);
+    res.json({ comment: serializeComment(comment, activeProfile!) });
+  });
+
+  app.delete('/api/media/:mediaId/comments/:commentId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const comment = store.comments.find(
+      (c) => c.id === req.params.commentId && c.accountId === account.id && c.mediaId === req.params.mediaId
+    );
+    if (!comment) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+
+    const isAdmin = activeProfile!.isPrimary && !activeProfile!.isKids;
+    if (comment.profileId !== activeProfile!.id && !isAdmin) {
+      res.status(403).json({ error: 'You can only delete your own comments.' });
+      return;
+    }
+
+    store.comments = store.comments.filter((c) => c.id !== comment.id);
+    if (isAdmin) {
+      const snippet = comment.body.length > 96 ? `${comment.body.slice(0, 95)}…` : comment.body;
+      appendAuditLog(
+        store,
+        account.id,
+        'COMMENT_DELETED',
+        `Admin "${activeProfile!.name}" deleted comment by "${comment.profileName}" on "${comment.mediaTitle}".`
+      );
+      appendMediaActivity(store, {
+        accountId: account.id,
+        adminAccountId: account.id,
+        adminProfileName: activeProfile!.name,
+        action: 'comment_deleted',
+        mediaId: comment.mediaId,
+        mediaTitle: comment.mediaTitle,
+        summary: `Moderated and removed comment by "${comment.profileName}" on "${comment.mediaTitle}".`,
+        changedFields: [
+          { field: 'author', label: 'Author', previousValue: comment.profileName, nextValue: 'Removed' },
+          { field: 'comment', label: 'Comment', previousValue: snippet, nextValue: 'Deleted' },
+        ],
+        imageChanged: false,
+        previousImageUrl: null,
+        nextImageUrl: null,
+      });
+    }
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/comments', requireAdmin, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const filter = typeof req.query.filter === 'string' ? req.query.filter.trim() : 'all';
+    const search = typeof req.query.q === 'string' ? sanitizeDisplayText(req.query.q, 80).toLowerCase() : '';
+
+    const accountComments = store.comments.filter((c) => c.accountId === account.id);
+    const counts = {
+      all: accountComments.length,
+      flagged: accountComments.filter((c) => c.flaggedByProfileIds.length > 0).length,
+    };
+
+    const filtered = accountComments
+      .filter((c) => {
+        if (filter === 'flagged' && c.flaggedByProfileIds.length === 0) return false;
+        if (search) {
+          const hay = `${c.mediaTitle} ${c.profileName} ${c.body}`.toLowerCase();
+          return hay.includes(search);
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (filter !== 'all') return b.flaggedByProfileIds.length - a.flaggedByProfileIds.length || b.createdAt - a.createdAt;
+        return b.createdAt - a.createdAt;
+      })
+      .map((c) => serializeComment(c, activeProfile!));
+
+    res.json({ comments: filtered, counts });
+  });
+
+  app.delete('/api/admin/comments/:id', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const target = store.comments.find((c) => c.id === req.params.id && c.accountId === account.id);
+    if (!target) {
+      res.status(404).json({ error: 'Comment not found.' });
+      return;
+    }
+
+    store.comments = store.comments.filter((c) => c.id !== target.id);
+    const snippet = target.body.length > 96 ? `${target.body.slice(0, 95)}…` : target.body;
+    appendAuditLog(
+      store,
+      account.id,
+      'COMMENT_DELETED',
+      `Admin "${activeProfile!.name}" deleted comment by "${target.profileName}" on "${target.mediaTitle}".`
+    );
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile!.name,
+      action: 'comment_deleted',
+      mediaId: target.mediaId,
+      mediaTitle: target.mediaTitle,
+      summary: `Moderated and removed comment by "${target.profileName}" on "${target.mediaTitle}".`,
+      changedFields: [
+        { field: 'author', label: 'Author', previousValue: target.profileName, nextValue: 'Removed' },
+        { field: 'comment', label: 'Comment', previousValue: snippet, nextValue: 'Deleted' },
+        ...(target.flaggedByProfileIds.length > 0
+          ? [{ field: 'flags', label: 'Flags', previousValue: `${target.flaggedByProfileIds.length} report(s)`, nextValue: 'Cleared' }]
+          : []),
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
     saveStore(store);
     res.json({ ok: true });
   });

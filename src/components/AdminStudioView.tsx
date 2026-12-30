@@ -1,24 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   Check,
   CheckCircle2,
-  Clock,
-  Copy,
   Edit3,
   Eye,
   Film,
+  Flag,
   History,
   ImageOff,
   ImagePlus,
   LifeBuoy,
   Loader2,
-  MessageSquareReply,
   Play,
   Plus,
-  RefreshCw,
-  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -27,30 +22,37 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest, apiUploadBinary } from '../lib/api';
 import type {
+  AdminCommentsResponse,
   AdminMediaItemSummary,
   AdminMediaOverviewResponse,
-  AudioTrackOption,
-  IssueCategory,
   IssueStatus,
   MaturityRating,
-  MediaActivityAction,
   MediaActivityCounts,
   MediaActivityItem,
   MediaActivityResponse,
+  MediaCommentItem,
   MediaItem,
   MediaType,
   ReleaseStatus,
-  SubtitleTrackOption,
   UserIssueItem,
   UserIssuesResponse,
 } from '../types';
-
-interface IssueCountsSummary {
-  open: number;
-  inProgress: number;
-  resolved: number;
-  total: number;
-}
+import { AdminActivityTab, type ActivityFilterAction } from './admin/AdminActivityTab';
+import {
+  AdminIssuesTab,
+  type IssueCountsSummary,
+  type IssueFilterStatus,
+} from './admin/AdminIssuesTab';
+import { AdminModerationTab, type ModerationFilter } from './admin/AdminModerationTab';
+import {
+  AUDIO_LANGUAGE_PRESETS,
+  ConfirmDialog,
+  formatDurationHuman,
+  formatIssueStatus,
+  HighlightMatch,
+  parseCoverPreviewUrl,
+  SUBTITLE_PRESETS,
+} from './admin/adminUtils';
 
 interface AdminStudioViewProps {
   onCatalogChanged: () => Promise<void>;
@@ -60,18 +62,7 @@ interface AdminStudioViewProps {
   onIssueCountsChanged?: (counts: IssueCountsSummary) => void;
 }
 
-type AdminTab = 'library' | 'issues' | 'activity';
-type IssueFilterStatus = 'all' | IssueStatus;
-type ActivityFilterAction = 'all' | MediaActivityAction;
-
-const ACTIVITY_FILTER_OPTIONS: { id: ActivityFilterAction; label: string }[] = [
-  { id: 'all', label: 'All' },
-  { id: 'added', label: 'Added' },
-  { id: 'updated', label: 'Updated' },
-  { id: 'image_changed', label: 'Image Changed' },
-  { id: 'video_uploaded', label: 'Video Uploaded' },
-  { id: 'deleted', label: 'Deleted' },
-];
+type AdminTab = 'library' | 'moderation' | 'issues' | 'activity';
 
 const EMPTY_ACTIVITY_COUNTS: MediaActivityCounts = {
   all: 0,
@@ -80,217 +71,8 @@ const EMPTY_ACTIVITY_COUNTS: MediaActivityCounts = {
   deleted: 0,
   image_changed: 0,
   video_uploaded: 0,
+  comment_deleted: 0,
 };
-
-function formatActivityAction(action: MediaActivityAction): string {
-  switch (action) {
-    case 'added':
-      return 'Added';
-    case 'updated':
-      return 'Updated';
-    case 'image_changed':
-      return 'Image Changed';
-    case 'video_uploaded':
-      return 'Video Uploaded';
-    case 'deleted':
-      return 'Deleted';
-  }
-}
-
-function activityActionClasses(action: MediaActivityAction): string {
-  switch (action) {
-    case 'added':
-      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
-    case 'updated':
-      return 'bg-sky-500/15 text-sky-200 border-sky-400/35';
-    case 'image_changed':
-    case 'video_uploaded':
-      return 'bg-amber-500/15 text-amber-200 border-amber-400/35';
-    case 'deleted':
-      return 'bg-[#E50914]/15 text-[#FCA5A5] border-[#E50914]/40';
-  }
-}
-
-function ActivityCoverThumb({ url, label }: { url: string; label: string }) {
-  const [failed, setFailed] = useState(false);
-  const parsed = parseCoverPreviewUrl(url);
-  if (parsed.status !== 'valid' || !parsed.src || failed) {
-    return (
-      <div className="w-28 aspect-video rounded-md bg-[#0B0D12] border border-white/10 flex flex-col items-center justify-center gap-0.5 text-[10px] text-[#9CA3AF] shrink-0">
-        <ImageOff className="w-3.5 h-3.5 text-[#6B7280]" aria-hidden="true" />
-        <span>{label}</span>
-      </div>
-    );
-  }
-  return (
-    <div className="relative w-28 aspect-video rounded-md overflow-hidden bg-[#0B0D12] border border-white/10 shrink-0">
-      <img
-        src={parsed.src}
-        alt={`${label} cover artwork`}
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-        className="w-full h-full object-cover"
-      />
-      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-medium text-[#E5E7EB]">
-        {label}
-      </span>
-    </div>
-  );
-}
-
-const ISSUE_CATEGORY_LABELS: Record<IssueCategory, string> = {
-  playback: 'Playback & Video',
-  subtitles_audio: 'Subtitles & Audio',
-  catalog: 'Catalog & Artwork',
-  account: 'Profile & Account',
-  feedback: 'General Feedback',
-};
-
-function formatIssueStatus(status: IssueStatus): string {
-  if (status === 'resolved') return 'Resolved';
-  if (status === 'in_progress') return 'In Progress';
-  return 'Open';
-}
-
-function issueStatusClasses(status: IssueStatus): string {
-  if (status === 'resolved') {
-    return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
-  }
-  if (status === 'in_progress') {
-    return 'bg-amber-500/15 text-amber-200 border-amber-400/35';
-  }
-  return 'bg-[#E50914]/15 text-[#FCA5A5] border-[#E50914]/40';
-}
-
-function formatDateTime(ts: number): string {
-  return new Date(ts).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-const AUDIO_LANGUAGE_PRESETS: AudioTrackOption[] = [
-  { code: 'en', label: 'English [Original]', channelFormat: 'Dolby Atmos' },
-  { code: 'es', label: 'Español', channelFormat: '5.1 Surround' },
-  { code: 'fr', label: 'Français', channelFormat: '5.1 Surround' },
-  { code: 'de', label: 'Deutsch', channelFormat: '5.1 Surround' },
-  { code: 'ja', label: '日本語', channelFormat: '5.1 Surround' },
-];
-
-const SUBTITLE_PRESETS: SubtitleTrackOption[] = [
-  { code: 'en-cc', label: 'English [CC]' },
-  { code: 'es', label: 'Español' },
-  { code: 'fr', label: 'Français' },
-  { code: 'de', label: 'Deutsch' },
-  { code: 'ja', label: '日本語' },
-];
-
-function formatDurationHuman(seconds: number): string {
-  const s = Math.max(1, Math.round(seconds));
-  if (s < 60) return `${s}s`;
-  const mins = Math.floor(s / 60);
-  const rem = s % 60;
-  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function HighlightMatch({ text, query }: { text: string; query: string }) {
-  const trimmed = query.trim();
-  if (!trimmed || !text) {
-    return <>{text}</>;
-  }
-
-  const terms = Array.from(
-    new Set(
-      trimmed
-        .split(/\s+/)
-        .map((t) => t.trim())
-        .filter(Boolean)
-    )
-  ).sort((a, b) => b.length - a.length);
-
-  if (terms.length === 0) {
-    return <>{text}</>;
-  }
-
-  const pattern = new RegExp(`(${terms.map(escapeRegExp).join('|')})`, 'gi');
-  const parts = text.split(pattern);
-  const lowerTerms = new Set(terms.map((t) => t.toLowerCase()));
-
-  return (
-    <>
-      {parts.map((part, idx) => {
-        if (!part) return null;
-        if (lowerTerms.has(part.toLowerCase())) {
-          return (
-            <mark
-              key={idx}
-              className="bg-[#E50914]/35 text-white border-b-2 border-[#E50914] rounded-[2px] px-0.5 font-semibold"
-            >
-              {part}
-            </mark>
-          );
-        }
-        return <span key={idx}>{part}</span>;
-      })}
-    </>
-  );
-}
-
-function parseCoverPreviewUrl(raw: string): {
-  status: 'empty' | 'invalid' | 'valid';
-  src: string | null;
-  reason?: string;
-} {
-  const trimmed = raw.trim();
-  if (!trimmed) {
-    return { status: 'empty', src: null };
-  }
-  if (trimmed.length > 512 || /[\u0000-\u001F\u007F\s<>"']/.test(trimmed)) {
-    return { status: 'invalid', src: null, reason: 'URL contains whitespace or unsupported characters.' };
-  }
-  if (
-    (trimmed.startsWith('/src/assets/images/') || trimmed.startsWith('/api/covers/')) &&
-    !trimmed.includes('..') &&
-    !trimmed.startsWith('//')
-  ) {
-    return { status: 'valid', src: trimmed };
-  }
-  if (!trimmed.startsWith('https://')) {
-    return {
-      status: 'invalid',
-      src: null,
-      reason: 'Use a secure https:// image URL or a local studio cover path.',
-    };
-  }
-  try {
-    const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
-      return { status: 'invalid', src: null, reason: 'Invalid https:// URL format.' };
-    }
-    if (
-      !host ||
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '0.0.0.0' ||
-      host.endsWith('.local') ||
-      host.endsWith('.internal') ||
-      !host.includes('.')
-    ) {
-      return { status: 'invalid', src: null, reason: 'Public https:// hostname required.' };
-    }
-    return { status: 'valid', src: parsed.toString() };
-  } catch {
-    return { status: 'invalid', src: null, reason: 'Enter a complete, valid https:// image URL.' };
-  }
-}
 
 export function AdminStudioView({
   onCatalogChanged,
@@ -332,6 +114,18 @@ export function AdminStudioView({
   const [activityFilter, setActivityFilter] = useState<ActivityFilterAction>('all');
   const [activitySearch, setActivitySearch] = useState('');
   const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
+
+  // Comment Moderation State
+  const [modComments, setModComments] = useState<MediaCommentItem[]>([]);
+  const [modCounts, setModCounts] = useState({ all: 0, flagged: 0 });
+  const [modFilter, setModFilter] = useState<ModerationFilter>('all');
+  const [modSearch, setModSearch] = useState('');
+  const [modLoading, setModLoading] = useState(false);
+  const [busyCommentId, setBusyCommentId] = useState<string | null>(null);
+
+  // Custom Media Delete Confirmation State
+  const [confirmDeleteMedia, setConfirmDeleteMedia] = useState<AdminMediaItemSummary | null>(null);
+  const [deletingMedia, setDeletingMedia] = useState(false);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
@@ -426,10 +220,31 @@ export function AdminStudioView({
     [activityFilter, activitySearch]
   );
 
+  const loadModComments = useCallback(
+    async (filter: ModerationFilter = modFilter, q: string = modSearch) => {
+      setModLoading(true);
+      try {
+        const params = new URLSearchParams();
+        if (filter !== 'all') params.set('filter', filter);
+        if (q.trim()) params.set('q', q.trim());
+        const query = params.toString();
+        const res = await apiRequest<AdminCommentsResponse>(`/api/admin/comments${query ? `?${query}` : ''}`);
+        setModComments(res.comments);
+        setModCounts(res.counts);
+      } catch (err) {
+        setError(err instanceof ApiError ? err.message : 'Unable to load household comments.');
+      } finally {
+        setModLoading(false);
+      }
+    },
+    [modFilter, modSearch]
+  );
+
   useEffect(() => {
     void loadOverview();
     void loadIssues('all', '');
     void loadActivity('all', '');
+    void loadModComments('all', '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadOverview]);
 
@@ -441,6 +256,15 @@ export function AdminStudioView({
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activityFilter, activitySearch, activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== 'moderation') return;
+    const timer = window.setTimeout(() => {
+      void loadModComments(modFilter, modSearch);
+    }, 180);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modFilter, modSearch, activeTab]);
 
   useEffect(() => {
     if (openIssuesNonce > 0) {
@@ -682,15 +506,34 @@ export function AdminStudioView({
   async function handleDelete(item: AdminMediaItemSummary) {
     setError('');
     setSuccess('');
+    setDeletingMedia(true);
     try {
       await apiRequest(`/api/admin/media/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
       if (editingId === item.id) {
         resetForm();
       }
       setSuccess(`Removed "${item.title}" from the catalog.`);
+      setConfirmDeleteMedia(null);
       await Promise.all([loadOverview(), onCatalogChanged(), loadActivity(activityFilter, activitySearch)]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete title.');
+    } finally {
+      setDeletingMedia(false);
+    }
+  }
+
+  async function handleDeleteModComment(comment: MediaCommentItem) {
+    setError('');
+    setSuccess('');
+    setBusyCommentId(comment.id);
+    try {
+      await apiRequest(`/api/admin/comments/${encodeURIComponent(comment.id)}`, { method: 'DELETE' });
+      setSuccess(`Moderated and deleted comment by ${comment.profileName} on "${comment.mediaTitle}".`);
+      await Promise.all([loadModComments(modFilter, modSearch), loadActivity(activityFilter, activitySearch)]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to delete comment.');
+    } finally {
+      setBusyCommentId(null);
     }
   }
 
@@ -799,16 +642,20 @@ export function AdminStudioView({
           <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5 [text-wrap:balance]">
             {activeTab === 'library'
               ? 'Upload Videos, Cover Artwork & Metadata'
-              : activeTab === 'issues'
-                ? 'Resolve Viewer Issues & Feedback'
-                : 'Library Activity Log'}
+              : activeTab === 'moderation'
+                ? 'Comment Moderation & Safety'
+                : activeTab === 'issues'
+                  ? 'Resolve Viewer Issues & Feedback'
+                  : 'Library Activity Log'}
           </h1>
           <p className="text-sm text-[#9CA3AF]">
             {activeTab === 'library'
               ? 'Publish films or series with video explanations, https:// cover URLs or uploads, audio languages, subtitles, and maturity classifications.'
-              : activeTab === 'issues'
-                ? 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'
-                : 'Audit every metadata update, cover image swap, video upload, publication, and deletion with timestamps and administrator account IDs.'}
+              : activeTab === 'moderation'
+                ? 'Review household comments and flagged posts across the catalog. Every deletion is confirmed and recorded in the Activity Log.'
+                : activeTab === 'issues'
+                  ? 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'
+                  : 'Audit every metadata update, cover image swap, video upload, comment moderation, publication, and deletion with timestamps and administrator account IDs.'}
           </p>
         </div>
 
@@ -834,6 +681,39 @@ export function AdminStudioView({
               <span className="font-mono-code tabular-nums text-[11px] opacity-80">
                 ({customItems.length}/{builtInCount + customItems.length})
               </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'moderation'}
+              onClick={() => {
+                setActiveTab('moderation');
+                void loadModComments(modFilter, modSearch);
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'moderation'
+                  ? 'bg-white text-[#08090B]'
+                  : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Flag className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Moderation</span>
+              {modCounts.flagged > 0 ? (
+                <span
+                  aria-label={`${modCounts.flagged} flagged comment${modCounts.flagged === 1 ? '' : 's'}`}
+                  className={`font-mono-code tabular-nums text-[11px] px-1.5 py-0.5 rounded ${
+                    activeTab === 'moderation'
+                      ? 'bg-[#E50914] text-white'
+                      : 'bg-[#E50914]/25 text-[#FCA5A5]'
+                  }`}
+                >
+                  {modCounts.flagged} flagged
+                </span>
+              ) : (
+                <span className="font-mono-code tabular-nums text-[11px] opacity-70">
+                  ({modCounts.all})
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -1694,7 +1574,7 @@ export function AdminStudioView({
                           </button>
                           <button
                             type="button"
-                            onClick={() => void handleDelete(item)}
+                            onClick={() => setConfirmDeleteMedia(item)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#E50914]/15 hover:bg-[#E50914]/30 text-xs text-[#FCA5A5]"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -1710,496 +1590,78 @@ export function AdminStudioView({
           </div>
         </div>
       </div>
+      ) : activeTab === 'moderation' ? (
+        <AdminModerationTab
+          comments={modComments}
+          counts={modCounts}
+          filter={modFilter}
+          search={modSearch}
+          loading={modLoading}
+          busyCommentId={busyCommentId}
+          onFilterChange={(next) => {
+            setModFilter(next);
+            void loadModComments(next, modSearch);
+          }}
+          onSearchChange={setModSearch}
+          onRefresh={() => void loadModComments(modFilter, modSearch)}
+          onDeleteComment={handleDeleteModComment}
+        />
       ) : activeTab === 'issues' ? (
-        <div className="space-y-6">
-          {/* Issue Status Summary Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-            <div className="bg-[#12141A] border border-white/10 rounded-xl px-4 py-3.5">
-              <div className="text-xs text-[#9CA3AF]">Open Issues</div>
-              <div className="font-mono-code tabular-nums text-2xl font-bold text-[#FCA5A5] mt-1">
-                {issueCounts.open}
-              </div>
-            </div>
-            <div className="bg-[#12141A] border border-white/10 rounded-xl px-4 py-3.5">
-              <div className="text-xs text-[#9CA3AF]">In Progress</div>
-              <div className="font-mono-code tabular-nums text-2xl font-bold text-amber-200 mt-1">
-                {issueCounts.inProgress}
-              </div>
-            </div>
-            <div className="bg-[#12141A] border border-white/10 rounded-xl px-4 py-3.5">
-              <div className="text-xs text-[#9CA3AF]">Resolved</div>
-              <div className="font-mono-code tabular-nums text-2xl font-bold text-emerald-300 mt-1">
-                {issueCounts.resolved}
-              </div>
-            </div>
-            <div className="bg-[#12141A] border border-white/10 rounded-xl px-4 py-3.5">
-              <div className="text-xs text-[#9CA3AF]">Total Tickets</div>
-              <div className="font-mono-code tabular-nums text-2xl font-bold text-white mt-1">
-                {issueCounts.total}
-              </div>
-            </div>
-          </div>
-
-          {/* Filter & Search Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-[#12141A] border border-white/10 rounded-xl p-3">
-            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#08090B] border border-white/10 rounded-lg">
-              {(
-                [
-                  { id: 'all', label: 'All Tickets' },
-                  { id: 'open', label: 'Open' },
-                  { id: 'in_progress', label: 'In Progress' },
-                  { id: 'resolved', label: 'Resolved' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setIssueFilter(tab.id);
-                    void loadIssues(tab.id, issueSearch);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    issueFilter === tab.id
-                      ? 'bg-white text-[#08090B]'
-                      : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-2 flex-1 sm:flex-initial">
-              <div className="relative flex-1 sm:w-64">
-                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={issueSearch}
-                  onChange={(e) => {
-                    const nextQ = e.target.value;
-                    setIssueSearch(nextQ);
-                    void loadIssues(issueFilter, nextQ);
-                  }}
-                  placeholder="Search subject, profile, title..."
-                  aria-label="Search user issues"
-                  className="w-full pl-9 pr-3 py-2 bg-[#08090B] border border-white/15 rounded-lg text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void loadIssues(issueFilter, issueSearch)}
-                className="p-2 rounded-lg bg-[#08090B] border border-white/15 hover:border-white/30 text-[#D1D5DB] hover:text-white transition-colors"
-                aria-label="Refresh issues"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${issuesLoading ? 'animate-spin' : ''}`} />
-              </button>
-            </div>
-          </div>
-
-          {/* Ticket List */}
-          {issuesLoading && issues.length === 0 ? (
-            <div className="py-16 text-center text-sm text-[#9CA3AF]">Loading user issues...</div>
-          ) : issues.length === 0 ? (
-            <div className="py-16 text-center bg-[#12141A] border border-white/10 rounded-2xl space-y-2">
-              <LifeBuoy className="w-8 h-8 text-[#6B7280] mx-auto" />
-              <p className="text-sm font-medium text-white">No matching user reports</p>
-              <p className="text-xs text-[#9CA3AF]">
-                Viewer-submitted playback issues, subtitle requests, and feedback will appear here for resolution.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {issues.map((issue) => {
-                const isBusy = busyIssueId === issue.id;
-                const draft = replyDrafts[issue.id] ?? issue.adminReply ?? '';
-                return (
-                  <article
-                    key={issue.id}
-                    className="bg-[#12141A] border border-white/10 rounded-2xl p-5 space-y-4"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded border ${issueStatusClasses(
-                              issue.status
-                            )}`}
-                          >
-                            {issue.status === 'resolved' ? (
-                              <CheckCircle2 className="w-3 h-3" />
-                            ) : (
-                              <Clock className="w-3 h-3" />
-                            )}
-                            {formatIssueStatus(issue.status)}
-                          </span>
-                          <span className="text-xs text-[#9CA3AF]">
-                            {ISSUE_CATEGORY_LABELS[issue.category]}
-                          </span>
-                          {issue.mediaTitle && (
-                            <span className="text-xs text-white/90 bg-[#08090B] border border-white/10 px-2 py-0.5 rounded">
-                              {issue.mediaTitle}
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="text-base font-semibold text-white">{issue.subject}</h3>
-                      </div>
-
-                      <div className="text-right font-mono-code tabular-nums text-[11px] text-[#9CA3AF]">
-                        <div>Submitted by {issue.profileName}</div>
-                        <div>{formatDateTime(issue.createdAt)}</div>
-                      </div>
-                    </div>
-
-                    <p className="text-sm text-[#D1D5DB] leading-relaxed whitespace-pre-line bg-[#0B0D12] border border-white/10 rounded-xl p-3.5">
-                      {issue.message}
-                    </p>
-
-                    <div className="space-y-2">
-                      <label
-                        htmlFor={`reply-${issue.id}`}
-                        className="flex items-center justify-between text-xs font-medium text-[#D1D5DB]"
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          <MessageSquareReply className="w-3.5 h-3.5 text-[#E50914]" />
-                          Official Admin Reply
-                        </span>
-                        {issue.resolvedByProfileName && issue.resolvedAt && (
-                          <span className="font-mono-code tabular-nums text-[11px] text-emerald-300">
-                            Resolved by {issue.resolvedByProfileName} · {formatDateTime(issue.resolvedAt)}
-                          </span>
-                        )}
-                      </label>
-                      <textarea
-                        id={`reply-${issue.id}`}
-                        rows={2}
-                        maxLength={1500}
-                        value={draft}
-                        onChange={(e) =>
-                          setReplyDrafts((prev) => ({
-                            ...prev,
-                            [issue.id]: e.target.value,
-                          }))
-                        }
-                        placeholder="Write your explanation or resolution note visible to the viewer..."
-                        className="w-full bg-[#08090B] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
-                      />
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1 border-t border-white/10">
-                      {issue.status === 'resolved' && (
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => void handleUpdateIssue(issue, 'open')}
-                          className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-50 text-xs font-medium text-white transition-colors"
-                        >
-                          Reopen
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleUpdateIssue(issue, 'in_progress')}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 disabled:opacity-50 text-xs font-semibold text-amber-200 transition-colors"
-                      >
-                        Save &amp; In Progress
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleUpdateIssue(issue, 'resolved')}
-                        className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center gap-1.5 transition-colors"
-                      >
-                        {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                        Reply &amp; Resolve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleDeleteIssue(issue)}
-                        className="px-3 py-1.5 rounded-lg bg-[#E50914]/15 hover:bg-[#E50914]/30 disabled:opacity-50 text-xs font-medium text-[#FCA5A5] inline-flex items-center gap-1 transition-colors"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Delete
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <AdminIssuesTab
+          issues={issues}
+          issueCounts={issueCounts}
+          issuesLoading={issuesLoading}
+          issueFilter={issueFilter}
+          issueSearch={issueSearch}
+          replyDrafts={replyDrafts}
+          busyIssueId={busyIssueId}
+          onFilterChange={(next) => {
+            setIssueFilter(next);
+            void loadIssues(next, issueSearch);
+          }}
+          onSearchChange={(nextQ) => {
+            setIssueSearch(nextQ);
+            void loadIssues(issueFilter, nextQ);
+          }}
+          onRefresh={() => void loadIssues(issueFilter, issueSearch)}
+          onReplyDraftChange={(issueId, value) =>
+            setReplyDrafts((prev) => ({ ...prev, [issueId]: value }))
+          }
+          onUpdateIssue={handleUpdateIssue}
+          onDeleteIssue={handleDeleteIssue}
+        />
+      ) : activeTab === 'activity' ? (
+        <AdminActivityTab
+          activityEntries={activityEntries}
+          activityCounts={activityCounts}
+          activityFilter={activityFilter}
+          activitySearch={activitySearch}
+          activityLoading={activityLoading}
+          activityError={activityError}
+          copiedAccountKey={copiedAccountKey}
+          onFilterChange={setActivityFilter}
+          onSearchChange={setActivitySearch}
+          onRefresh={() => void loadActivity(activityFilter, activitySearch)}
+          onCopyAccountId={(entryId, accountId) => void handleCopyAccountId(entryId, accountId)}
+          onGoToLibrary={() => setActiveTab('library')}
+        />
       ) : null}
 
-      {activeTab === 'activity' && (
-        <div className="space-y-6">
-          {/* Action Filter Chips & Real-Time Search Toolbar */}
-          <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 bg-[#12141A] border border-white/10 rounded-xl p-4">
-            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter activity by action">
-              {ACTIVITY_FILTER_OPTIONS.map((opt) => {
-                const isActive = activityFilter === opt.id;
-                const count = activityCounts[opt.id];
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={isActive}
-                    onClick={() => setActivityFilter(opt.id)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                      isActive
-                        ? 'bg-white text-[#08090B]'
-                        : 'bg-[#08090B] text-[#D1D5DB] border border-white/10 hover:text-white hover:border-white/25'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    <span className="font-mono-code tabular-nums text-[11px] opacity-75">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 sm:flex-none sm:w-72">
-                <Search
-                  className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  type="text"
-                  value={activitySearch}
-                  onChange={(e) => setActivitySearch(e.target.value)}
-                  placeholder="Search title, field, profile, account ID..."
-                  aria-label="Search activity log"
-                  className="w-full bg-[#08090B] border border-white/15 rounded-lg pl-8 pr-8 py-2 text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
-                />
-                {activitySearch && (
-                  <button
-                    type="button"
-                    onClick={() => setActivitySearch('')}
-                    aria-label="Clear activity search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[#9CA3AF] hover:text-white"
-                  >
-                    <X className="w-3 h-3" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              {(activityFilter !== 'all' || activitySearch.trim() !== '') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActivityFilter('all');
-                    setActivitySearch('');
-                  }}
-                  className="px-3 py-2 rounded-lg bg-[#08090B] hover:bg-white/10 border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Reset Filters</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                disabled={activityLoading}
-                onClick={() => void loadActivity(activityFilter, activitySearch)}
-                className="px-3 py-2 rounded-lg bg-[#08090B] hover:bg-white/10 border border-white/15 disabled:opacity-50 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${activityLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
-                <span>Refresh</span>
-              </button>
-            </div>
-          </div>
-
-          {activityError && (
-            <div
-              role="alert"
-              className="flex flex-wrap items-center justify-between gap-3 bg-[#E50914]/15 border border-[#E50914]/45 rounded-xl px-4 py-3 text-sm text-[#FCA5A5]"
-            >
-              <span>{activityError}</span>
-              <button
-                type="button"
-                onClick={() => void loadActivity(activityFilter, activitySearch)}
-                className="px-3 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white whitespace-nowrap"
-              >
-                Retry
-              </button>
-            </div>
-          )}
-
-          {/* Match Summary */}
-          {!activityLoading && !activityError && activityCounts.all > 0 && (
-            <div className="flex items-center justify-between text-xs text-[#9CA3AF] px-1">
-              <span className="font-mono-code tabular-nums">
-                Showing {activityEntries.length} of {activityCounts.all} recorded{' '}
-                {activityCounts.all === 1 ? 'change' : 'changes'}
-              </span>
-              <span>Retention: latest 200 entries per account</span>
-            </div>
-          )}
-
-          {/* Timeline Container */}
-          {activityLoading && activityEntries.length === 0 ? (
-            <div
-              aria-label="Loading activity log"
-              className="bg-[#12141A] border border-white/10 rounded-xl divide-y divide-white/10"
-            >
-              {[0, 1, 2].map((idx) => (
-                <div key={idx} className="p-5 space-y-3 animate-pulse">
-                  <div className="flex items-center justify-between gap-4">
-                    <div className="h-4 w-56 rounded bg-white/10" />
-                    <div className="h-3.5 w-36 rounded bg-white/5" />
-                  </div>
-                  <div className="h-3.5 w-3/4 rounded bg-white/5" />
-                  <div className="h-12 w-full rounded bg-white/5" />
-                </div>
-              ))}
-            </div>
-          ) : activityEntries.length === 0 ? (
-            <div className="bg-[#12141A] border border-white/10 rounded-xl px-6 py-16 text-center space-y-3">
-              <History className="w-7 h-7 text-[#6B7280] mx-auto" aria-hidden="true" />
-              <div className="text-sm font-semibold text-white">
-                {activityCounts.all === 0
-                  ? 'No library modifications recorded yet'
-                  : 'No activity entries match your filters'}
-              </div>
-              <p className="text-xs text-[#9CA3AF] max-w-md mx-auto">
-                {activityCounts.all === 0
-                  ? 'Publish a new title, update metadata, upload a video or cover image, or remove a title in Media Library to see changes tracked here.'
-                  : 'Try clearing the search query or switching back to the All action filter.'}
-              </p>
-              <div className="pt-2">
-                {activityCounts.all === 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('library')}
-                    className="px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white transition-colors"
-                  >
-                    Go to Media Library
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActivityFilter('all');
-                      setActivitySearch('');
-                    }}
-                    className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors"
-                  >
-                    Reset Filters
-                  </button>
-                )}
-              </div>
-            </div>
-          ) : (
-            <div className="bg-[#12141A] border border-white/10 rounded-xl divide-y divide-white/10 overflow-hidden">
-              {activityEntries.map((entry) => {
-                const isCopied = copiedAccountKey === entry.id;
-                const hasImageComparison =
-                  entry.imageChanged && (Boolean(entry.previousImageUrl) || Boolean(entry.nextImageUrl));
-                return (
-                  <article key={entry.id} className="p-5 sm:p-6 space-y-4 hover:bg-white/[0.02] transition-colors">
-                    {/* Top Row: Action Label + Title + Timestamp & Admin Metadata */}
-                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-2.5">
-                      <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 ${activityActionClasses(
-                            entry.action
-                          )}`}
-                        >
-                          {formatActivityAction(entry.action)}
-                        </span>
-                        <h3 className="text-sm font-semibold text-white truncate max-w-md">
-                          {entry.mediaTitle}
-                        </h3>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#9CA3AF]">
-                        <span className="font-mono-code tabular-nums text-[#D1D5DB]">
-                          {formatDateTime(entry.timestamp)}
-                        </span>
-                        <span aria-hidden="true">&middot;</span>
-                        <span className="text-[#E5E7EB]">{entry.adminProfileName}</span>
-                        <span aria-hidden="true">&middot;</span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <span>Account ID:</span>
-                          <code className="font-mono-code tabular-nums text-[#F5F5F7]">
-                            {entry.adminAccountId}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyAccountId(entry.id, entry.adminAccountId)}
-                            aria-label={`Copy administrator account ID ${entry.adminAccountId}`}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-[#9CA3AF] hover:text-white hover:bg-white/10 transition-colors"
-                          >
-                            {isCopied ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
-                                <span className="text-emerald-300">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" aria-hidden="true" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
-                        </span>
-                      </div>
-                    </div>
-
-                    <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed">{entry.summary}</p>
-
-                    {/* Side-by-Side Cover Image Diff Preview */}
-                    {hasImageComparison && (
-                      <div className="flex flex-wrap items-center gap-3 pt-1">
-                        {entry.previousImageUrl && (
-                          <ActivityCoverThumb url={entry.previousImageUrl} label="Before" />
-                        )}
-                        {entry.previousImageUrl && entry.nextImageUrl && (
-                          <ArrowRight className="w-4 h-4 text-[#6B7280] shrink-0" aria-hidden="true" />
-                        )}
-                        {entry.nextImageUrl && (
-                          <ActivityCoverThumb url={entry.nextImageUrl} label="After" />
-                        )}
-                      </div>
-                    )}
-
-                    {/* Structured Changed-Fields Diff Table */}
-                    {entry.changedFields.length > 0 && (
-                      <div className="overflow-x-auto border-t border-white/10 pt-3">
-                        <table className="w-full text-left border-collapse text-xs">
-                          <thead>
-                            <tr className="text-[11px] font-medium text-[#9CA3AF] border-b border-white/10">
-                              <th className="py-1.5 pr-4 w-36 whitespace-nowrap">Field</th>
-                              <th className="py-1.5 pr-4">Previous</th>
-                              <th className="py-1.5">New</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-white/5">
-                            {entry.changedFields.map((diff) => (
-                              <tr key={`${entry.id}-${diff.field}`} className="align-top">
-                                <td className="py-2 pr-4 font-medium text-[#E5E7EB] whitespace-nowrap">
-                                  {diff.label}
-                                </td>
-                                <td className="py-2 pr-4 font-mono-code text-[#9CA3AF] break-all max-w-[360px]">
-                                  {diff.previousValue}
-                                </td>
-                                <td className="py-2 font-mono-code text-white break-all max-w-[360px]">
-                                  {diff.nextValue}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </article>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteMedia)}
+        title="Delete Custom Title"
+        description={`Permanently remove "${confirmDeleteMedia?.title ?? ''}" from the library and delete any custom uploaded files? This action will be recorded in the Activity Log.`}
+        confirmLabel="Delete Title"
+        busy={deletingMedia}
+        onCancel={() => {
+          if (!deletingMedia) setConfirmDeleteMedia(null);
+        }}
+        onConfirm={() => {
+          if (confirmDeleteMedia) {
+            void handleDelete(confirmDeleteMedia);
+          }
+        }}
+      />
     </section>
   );
 }

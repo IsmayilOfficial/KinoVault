@@ -307,6 +307,62 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to update issue ticket.';
+    } elseif ($action === 'create_comment' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::createComment($userId, $active, $mediaId, (string)($_POST['body'] ?? ''));
+        if ($res['ok']) {
+            header('Location: /?action=detail&id=' . urlencode($mediaId) . '#title-comments');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to post comment.';
+    } elseif ($action === 'rate_media' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::setMediaRating($userId, $active, $mediaId, $_POST['rating'] ?? null);
+        if ($res['ok']) {
+            header('Location: /?action=detail&id=' . urlencode($mediaId) . '#title-comments');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to save rating.';
+    } elseif ($action === 'flag_comment' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $commentId = trim((string)($_POST['comment_id'] ?? ''));
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::toggleCommentFlag($userId, $active, $commentId);
+        if ($res['ok']) {
+            header('Location: /?action=detail&id=' . urlencode($mediaId) . '#title-comments');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to flag comment.';
+    } elseif (($action === 'delete_comment' || $action === 'admin_delete_comment') && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $commentId = trim((string)($_POST['comment_id'] ?? ''));
+        $res = CatalogController::deleteComment($userId, $active, $commentId, $action === 'admin_delete_comment');
+        if ($res['ok']) {
+            $redirect = $action === 'admin_delete_comment'
+                ? '/?action=home&comment_deleted=1#admin-moderation'
+                : '/?action=detail&id=' . urlencode(trim((string)($_POST['media_id'] ?? ''))) . '#title-comments';
+            header('Location: ' . $redirect);
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to delete comment.';
     }
 }
 
@@ -454,8 +510,14 @@ $mediaActivityResult = $isPrimaryAdminProfile
     : [
         'ok' => false,
         'entries' => [],
-        'counts' => ['all' => 0, 'added' => 0, 'updated' => 0, 'deleted' => 0, 'image_changed' => 0, 'video_uploaded' => 0],
+        'counts' => ['all' => 0, 'added' => 0, 'updated' => 0, 'deleted' => 0, 'image_changed' => 0, 'video_uploaded' => 0, 'comment_deleted' => 0],
     ];
+
+$moderationFilter = (string)($_GET['mod_filter'] ?? 'all');
+$moderationSearch = trim((string)($_GET['mod_q'] ?? ''));
+$adminCommentsResult = $isPrimaryAdminProfile
+    ? CatalogController::listAdminComments($userId, $activeProfile, $moderationFilter, $moderationSearch)
+    : ['ok' => false, 'comments' => [], 'counts' => ['all' => 0, 'flagged' => 0]];
 
 if ($action === 'activity' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
     header('Content-Type: application/json; charset=utf-8');
@@ -473,6 +535,39 @@ if ($action === 'activity' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson
         'entries' => $mediaActivityResult['entries'],
         'counts' => $mediaActivityResult['counts'],
     ]);
+    exit;
+}
+
+if ($action === 'admin_comments' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    if (!$isPrimaryAdminProfile) {
+        http_response_code(403);
+        echo json_encode(['error' => 'Primary household admin profile required.']);
+        exit;
+    }
+    echo json_encode([
+        'comments' => $adminCommentsResult['comments'],
+        'counts' => $adminCommentsResult['counts'],
+    ]);
+    exit;
+}
+
+if ($action === 'comments' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $mediaId = trim((string)($_GET['id'] ?? ''));
+    $res = CatalogController::listCommentsForMedia($userId, $activeProfile, $mediaId);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
     exit;
 }
 
@@ -750,7 +845,7 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
     .activity-badge.act-added { color: #6EE7B7; border-color: rgba(52,211,153,0.45); background: rgba(16,185,129,0.12); }
     .activity-badge.act-updated { color: #BAE6FD; border-color: rgba(56,189,248,0.45); background: rgba(14,165,233,0.12); }
     .activity-badge.act-image_changed, .activity-badge.act-video_uploaded { color: #FDE68A; border-color: rgba(251,191,36,0.45); background: rgba(245,158,11,0.12); }
-    .activity-badge.act-deleted { color: #FCA5A5; border-color: rgba(229,9,20,0.5); background: rgba(229,9,20,0.14); }
+    .activity-badge.act-deleted, .activity-badge.act-comment_deleted { color: #FCA5A5; border-color: rgba(229,9,20,0.5); background: rgba(229,9,20,0.14); }
     .activity-diff-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
     .activity-diff-table th { text-align: left; color: #9CA3AF; font-weight: 600; padding: 6px 10px 6px 0; border-bottom: 1px solid rgba(255,255,255,0.1); }
     .activity-diff-table td { padding: 6px 10px 6px 0; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: top; word-break: break-word; }
@@ -1389,6 +1484,7 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
               'updated' => 'Updated',
               'image_changed' => 'Image Changed',
               'video_uploaded' => 'Video Uploaded',
+              'comment_deleted' => 'Comment Moderated',
               'deleted' => 'Deleted',
           ];
           foreach ($activityTabs as $actKey => $actLabel):
@@ -1469,6 +1565,58 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
                     </table>
                   </div>
                 <?php endif; ?>
+              </div>
+            <?php endforeach; ?>
+          </div>
+        <?php endif; ?>
+      </section>
+
+      <!-- Admin Comment Moderation Panel -->
+      <section class="admin-panel" id="admin-moderation">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+          <h2 class="section-title" style="margin:0;">
+            Comment Moderation
+            <span class="section-pill"><?= (int)($adminCommentsResult['counts']['flagged'] ?? 0) ?> flagged</span>
+          </h2>
+          <form method="get" action="/" style="display:flex;gap:8px;align-items:center;">
+            <input type="hidden" name="action" value="home" />
+            <input type="hidden" name="mod_filter" value="<?= Security::e($moderationFilter) ?>" />
+            <input type="text" name="mod_q" value="<?= Security::e($moderationSearch) ?>" placeholder="Search comments, titles, authors..." style="width:240px;" />
+            <button type="submit" class="btn btn-secondary">Search</button>
+          </form>
+        </div>
+
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+          <a class="btn <?= $moderationFilter === 'all' ? '' : 'btn-secondary' ?>" href="/?action=home&amp;mod_filter=all<?= $moderationSearch !== '' ? '&amp;mod_q=' . urlencode($moderationSearch) : '' ?>#admin-moderation">
+            All (<?= (int)($adminCommentsResult['counts']['all'] ?? 0) ?>)
+          </a>
+          <a class="btn <?= $moderationFilter === 'flagged' ? '' : 'btn-secondary' ?>" href="/?action=home&amp;mod_filter=flagged<?= $moderationSearch !== '' ? '&amp;mod_q=' . urlencode($moderationSearch) : '' ?>#admin-moderation">
+            Flagged (<?= (int)($adminCommentsResult['counts']['flagged'] ?? 0) ?>)
+          </a>
+        </div>
+
+        <?php if (empty($adminCommentsResult['comments'])): ?>
+          <p style="font-size:13px;color:#9CA3AF;margin:0;">No household comments match the current moderation filter.</p>
+        <?php else: ?>
+          <div class="activity-list">
+            <?php foreach ($adminCommentsResult['comments'] as $commentRow): ?>
+              <div class="activity-row" style="display:flex;justify-content:space-between;gap:14px;align-items:flex-start;flex-wrap:wrap;">
+                <div style="flex:1;min-width:240px;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+                    <strong><?= Security::e((string)$commentRow['profile_name']) ?></strong>
+                    <span style="color:#6B7280;font-size:12px;">on <?= Security::e((string)$commentRow['media_title']) ?></span>
+                    <?php if ((int)($commentRow['flagged_count'] ?? 0) > 0): ?>
+                      <span class="activity-badge act-deleted"><?= (int)$commentRow['flagged_count'] ?> flagged</span>
+                    <?php endif; ?>
+                    <span style="color:#9CA3AF;font-size:12px;font-variant-numeric:tabular-nums;"><?= Security::e((string)$commentRow['created_at']) ?></span>
+                  </div>
+                  <p style="margin:0;font-size:13px;color:#E5E7EB;line-height:1.5;"><?= Security::e((string)$commentRow['body']) ?></p>
+                </div>
+                <form method="post" action="/?action=admin_delete_comment" style="margin:0;">
+                  <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+                  <input type="hidden" name="comment_id" value="<?= Security::e((string)$commentRow['id']) ?>" />
+                  <button type="submit" class="btn btn-secondary" style="color:#FCA5A5;border-color:rgba(229,9,20,0.45);">Delete</button>
+                </form>
               </div>
             <?php endforeach; ?>
           </div>

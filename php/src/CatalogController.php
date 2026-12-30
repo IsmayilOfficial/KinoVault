@@ -8,7 +8,7 @@ final class CatalogController
     private const ALLOWED_RELEASE_STATUSES = ['new_season', 'new_episode', 'announcement', 'live'];
     private const ALLOWED_ISSUE_CATEGORIES = ['playback', 'subtitles_audio', 'catalog', 'account', 'feedback'];
     private const ALLOWED_ISSUE_STATUSES = ['open', 'in_progress', 'resolved'];
-    private const ALLOWED_ACTIVITY_ACTIONS = ['added', 'updated', 'deleted', 'image_changed', 'video_uploaded'];
+    private const ALLOWED_ACTIVITY_ACTIONS = ['added', 'updated', 'deleted', 'image_changed', 'video_uploaded', 'comment_deleted'];
 
     private static function allowedRatings(string $maxRating): array
     {
@@ -1015,6 +1015,7 @@ final class CatalogController
                     'deleted' => 0,
                     'image_changed' => 0,
                     'video_uploaded' => 0,
+                    'comment_deleted' => 0,
                 ],
             ];
         }
@@ -1036,6 +1037,7 @@ final class CatalogController
             'deleted' => 0,
             'image_changed' => 0,
             'video_uploaded' => 0,
+            'comment_deleted' => 0,
         ];
 
         $normalizedFilter = in_array($actionFilter, self::ALLOWED_ACTIVITY_ACTIONS, true) ? $actionFilter : 'all';
@@ -1082,4 +1084,254 @@ final class CatalogController
             'counts' => $counts,
         ];
     }
+
+    public static function getRatingSummary(string $userId, string $mediaId, ?string $profileId = null): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare(
+            'SELECT COUNT(*) AS rating_count, ROUND(AVG(rating), 1) AS average_rating
+             FROM media_ratings
+             WHERE user_id = ? AND media_id = ?'
+        );
+        $stmt->execute([$userId, $mediaId]);
+        $row = $stmt->fetch() ?: ['rating_count' => 0, 'average_rating' => null];
+        $userRating = null;
+        if ($profileId !== null && $profileId !== '') {
+            $mine = $pdo->prepare(
+                'SELECT rating FROM media_ratings WHERE user_id = ? AND profile_id = ? AND media_id = ? LIMIT 1'
+            );
+            $mine->execute([$userId, $profileId, $mediaId]);
+            $val = $mine->fetchColumn();
+            if ($val !== false) {
+                $userRating = (int)$val;
+            }
+        }
+        return [
+            'average_rating' => $row['average_rating'] !== null ? (float)$row['average_rating'] : null,
+            'rating_count' => (int)$row['rating_count'],
+            'user_rating' => $userRating,
+        ];
+    }
+
+    public static function setMediaRating(string $userId, array $profile, string $mediaId, $rawRating): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+        $pdo = Database::connection();
+        if ($rawRating === null || $rawRating === '' || (int)$rawRating === 0) {
+            $pdo->prepare('DELETE FROM media_ratings WHERE user_id = ? AND profile_id = ? AND media_id = ?')
+                ->execute([$userId, (string)$profile['id'], $mediaId]);
+            return ['ok' => true, 'status' => 200, 'rating' => self::getRatingSummary($userId, $mediaId, (string)$profile['id'])];
+        }
+        $rating = (int)$rawRating;
+        if ($rating < 1 || $rating > 5) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Rating must be between 1 and 5.'];
+        }
+        $pdo->prepare(
+            'INSERT INTO media_ratings (user_id, profile_id, media_id, rating)
+             VALUES (?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE rating = VALUES(rating), updated_at = CURRENT_TIMESTAMP'
+        )->execute([$userId, (string)$profile['id'], $mediaId, $rating]);
+
+        return ['ok' => true, 'status' => 200, 'rating' => self::getRatingSummary($userId, $mediaId, (string)$profile['id'])];
+    }
+
+    public static function listCommentsForMedia(string $userId, array $profile, string $mediaId): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.', 'comments' => []];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.', 'comments' => []];
+        }
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare(
+            'SELECT c.*,
+                    (SELECT COUNT(*) FROM media_comment_flags cf WHERE cf.comment_id = c.id) AS flagged_count,
+                    (SELECT COUNT(*) FROM media_comment_flags cf WHERE cf.comment_id = c.id AND cf.profile_id = ?) AS has_flagged
+             FROM media_comments c
+             WHERE c.user_id = ? AND c.media_id = ?
+             ORDER BY c.created_at DESC
+             LIMIT 100'
+        );
+        $stmt->execute([(string)$profile['id'], $userId, $mediaId]);
+        $comments = $stmt->fetchAll();
+        return [
+            'ok' => true,
+            'status' => 200,
+            'comments' => $comments,
+            'rating' => self::getRatingSummary($userId, $mediaId, (string)$profile['id']),
+        ];
+    }
+
+    public static function createComment(string $userId, array $profile, string $mediaId, string $rawBody): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+        $body = mb_substr(trim(strip_tags($rawBody)), 0, 600);
+        if (mb_strlen($body) < 2) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Please write at least 2 characters for your comment.'];
+        }
+        $pdo = Database::connection();
+        $id = bin2hex(random_bytes(16));
+        $pdo->prepare(
+            'INSERT INTO media_comments (id, user_id, profile_id, profile_name, avatar_key, media_id, media_title, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        )->execute([
+            $id,
+            $userId,
+            (string)$profile['id'],
+            mb_substr((string)$profile['name'], 0, 32),
+            (string)($profile['avatar_key'] ?? 'crimson'),
+            $mediaId,
+            mb_substr((string)$media['title'], 0, 180),
+            $body,
+        ]);
+        return ['ok' => true, 'status' => 201, 'comment_id' => $id];
+    }
+
+    public static function toggleCommentFlag(string $userId, array $profile, string $commentId): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT id, media_id FROM media_comments WHERE id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute([$commentId, $userId]);
+        $comment = $stmt->fetch();
+        if (!$comment) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Comment not found.'];
+        }
+        $media = self::findById((string)$comment['media_id']);
+        if (!$media || !Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Not authorized to interact with this title.'];
+        }
+        $exists = $pdo->prepare('SELECT 1 FROM media_comment_flags WHERE comment_id = ? AND profile_id = ? LIMIT 1');
+        $exists->execute([$commentId, (string)$profile['id']]);
+        if ($exists->fetchColumn()) {
+            $pdo->prepare('DELETE FROM media_comment_flags WHERE comment_id = ? AND profile_id = ?')
+                ->execute([$commentId, (string)$profile['id']]);
+            return ['ok' => true, 'status' => 200, 'has_flagged' => false];
+        }
+        $pdo->prepare('INSERT INTO media_comment_flags (comment_id, profile_id) VALUES (?, ?)')
+            ->execute([$commentId, (string)$profile['id']]);
+        return ['ok' => true, 'status' => 200, 'has_flagged' => true];
+    }
+
+    public static function listAdminComments(string $userId, array $profile, string $filter = 'all', string $search = ''): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'comments' => [], 'counts' => ['all' => 0, 'flagged' => 0]];
+        }
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare(
+            'SELECT c.*,
+                    (SELECT COUNT(*) FROM media_comment_flags cf WHERE cf.comment_id = c.id) AS flagged_count
+             FROM media_comments c
+             WHERE c.user_id = ?
+             ORDER BY c.created_at DESC
+             LIMIT 200'
+        );
+        $stmt->execute([$userId]);
+        $rows = $stmt->fetchAll();
+
+        $q = mb_strtolower(trim(strip_tags($search)));
+        $flaggedCount = 0;
+        $filtered = [];
+        foreach ($rows as $row) {
+            $fc = (int)($row['flagged_count'] ?? 0);
+            if ($fc > 0) {
+                $flaggedCount++;
+            }
+            if ($filter === 'flagged' && $fc === 0) {
+                continue;
+            }
+            if ($q !== '') {
+                $hay = mb_strtolower(
+                    (string)($row['media_title'] ?? '') . ' ' . (string)($row['profile_name'] ?? '') . ' ' . (string)($row['body'] ?? '')
+                );
+                if (mb_strpos($hay, $q) === false) {
+                    continue;
+                }
+            }
+            $filtered[] = $row;
+        }
+        return [
+            'ok' => true,
+            'status' => 200,
+            'comments' => $filtered,
+            'counts' => ['all' => count($rows), 'flagged' => $flaggedCount],
+        ];
+    }
+
+    public static function deleteComment(string $userId, array $profile, string $commentId, bool $adminOnly = false): array
+    {
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        if ($adminOnly && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT * FROM media_comments WHERE id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute([$commentId, $userId]);
+        $target = $stmt->fetch();
+        if (!$target) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Comment not found.'];
+        }
+        if ((string)$target['profile_id'] !== (string)$profile['id'] && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'You can only delete your own comments.'];
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare('DELETE FROM media_comments WHERE id = ? AND user_id = ?')->execute([$commentId, $userId]);
+            if ($isAdmin) {
+                $snippet = mb_strlen((string)$target['body']) > 96
+                    ? mb_substr((string)$target['body'], 0, 95) . '…'
+                    : (string)$target['body'];
+                $pdo->prepare(
+                    'INSERT INTO security_audit_log (id, user_id, event_name, detail, ip_hash)
+                     VALUES (:id, :uid, :ev, :detail, :ip)'
+                )->execute([
+                    ':id' => bin2hex(random_bytes(16)),
+                    ':uid' => $userId,
+                    ':ev' => 'COMMENT_DELETED',
+                    ':detail' => mb_substr("Admin \"{$profile['name']}\" deleted comment by \"{$target['profile_name']}\" on \"{$target['media_title']}\".", 0, 255),
+                    ':ip' => Security::clientIpHash(),
+                ]);
+
+                self::recordMediaActivity(
+                    $pdo,
+                    $userId,
+                    (string)($profile['name'] ?? 'Admin'),
+                    'comment_deleted',
+                    (string)$target['media_id'],
+                    (string)$target['media_title'],
+                    "Moderated and removed comment by \"{$target['profile_name']}\" on \"{$target['media_title']}\".",
+                    [
+                        ['field' => 'author', 'label' => 'Author', 'previousValue' => (string)$target['profile_name'], 'nextValue' => 'Removed'],
+                        ['field' => 'comment', 'label' => 'Comment', 'previousValue' => $snippet, 'nextValue' => 'Deleted'],
+                    ],
+                    false,
+                    null,
+                    null
+                );
+            }
+            $pdo->commit();
+            return ['ok' => true, 'status' => 200];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to delete comment.'];
+        }
+    }
 }
+
