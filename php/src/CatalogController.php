@@ -18,26 +18,66 @@ final class CatalogController
         ));
     }
 
-    public static function getFacetOptions(string $maxRating): array
+    private static function resolveProfileContext(array|string $profileOrRating, ?string $profileId = null): array
     {
+        if (is_array($profileOrRating)) {
+            return $profileOrRating;
+        }
+        return [
+            'id' => $profileId,
+            'max_rating' => $profileOrRating,
+            'blocked_genres' => [],
+            'blocked_media_ids' => [],
+        ];
+    }
+
+    private static function appendProfileBlockClauses(array $profile, array &$where, array &$params, string $alias = 'm'): void
+    {
+        $blockedIds = array_values(array_filter($profile['blocked_media_ids'] ?? [], 'is_string'));
+        if (!empty($blockedIds)) {
+            $ph = implode(',', array_fill(0, count($blockedIds), '?'));
+            $where[] = "{$alias}.id NOT IN ({$ph})";
+            array_push($params, ...$blockedIds);
+        }
+        $blockedGenres = array_values(array_filter($profile['blocked_genres'] ?? [], 'is_string'));
+        if (!empty($blockedGenres)) {
+            $ph = implode(',', array_fill(0, count($blockedGenres), '?'));
+            $where[] = "NOT EXISTS (SELECT 1 FROM media_genres mg_blk INNER JOIN genres g_blk ON g_blk.id = mg_blk.genre_id WHERE mg_blk.media_id = {$alias}.id AND g_blk.name IN ({$ph}))";
+            array_push($params, ...$blockedGenres);
+        }
+    }
+
+    public static function getFacetOptions(array|string $profileOrRating): array
+    {
+        $profile = self::resolveProfileContext($profileOrRating);
         $pdo = Database::connection();
-        $allowedRatings = self::allowedRatings($maxRating);
+        $allowedRatings = self::allowedRatings((string)$profile['max_rating']);
         $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
 
+        $where = ["m.maturity_rating IN ({$ratingPlaceholders})"];
+        $params = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $where, $params, 'm');
+        $whereSql = implode(' AND ', $where);
+
         $countryStmt = $pdo->prepare(
-            "SELECT DISTINCT country FROM media_items WHERE maturity_rating IN ({$ratingPlaceholders}) AND country <> '' ORDER BY country ASC"
+            "SELECT DISTINCT m.country FROM media_items m WHERE {$whereSql} AND m.country <> '' ORDER BY m.country ASC"
         );
-        $countryStmt->execute($allowedRatings);
+        $countryStmt->execute($params);
         $countries = $countryStmt->fetchAll(\PDO::FETCH_COLUMN) ?: [];
 
         $yearStmt = $pdo->prepare(
-            "SELECT DISTINCT release_year FROM media_items WHERE maturity_rating IN ({$ratingPlaceholders}) ORDER BY release_year DESC"
+            "SELECT DISTINCT m.release_year FROM media_items m WHERE {$whereSql} ORDER BY m.release_year DESC"
         );
-        $yearStmt->execute($allowedRatings);
+        $yearStmt->execute($params);
         $years = array_map('intval', $yearStmt->fetchAll(\PDO::FETCH_COLUMN) ?: []);
 
         $genreStmt = $pdo->query('SELECT name FROM genres ORDER BY name ASC');
-        $genres = $genreStmt ? ($genreStmt->fetchAll(\PDO::FETCH_COLUMN) ?: []) : [];
+        $allGenres = $genreStmt ? ($genreStmt->fetchAll(\PDO::FETCH_COLUMN) ?: []) : [];
+        $blockedGenres = is_array($profile['blocked_genres'] ?? null) ? $profile['blocked_genres'] : [];
+        $genres = array_values(array_filter(
+            $allGenres,
+            static fn(string $g): bool => !in_array($g, $blockedGenres, true)
+        ));
 
         return [
             'countries' => $countries,
@@ -47,10 +87,14 @@ final class CatalogController
     }
 
     public static function browseWithPagination(
-        string $maxRating,
+        array|string $profileOrRating,
         array $filters = [],
         ?string $profileId = null
     ): array {
+        $profile = self::resolveProfileContext($profileOrRating, $profileId);
+        $maxRating = (string)$profile['max_rating'];
+        $profileId = $profile['id'] ?? $profileId;
+
         $pdo = Database::connection();
         $allowedRatings = self::allowedRatings($maxRating);
         $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
@@ -74,6 +118,7 @@ final class CatalogController
         $where = $includeUpcoming
             ? ["m.maturity_rating IN ({$ratingPlaceholders})"]
             : ['m.is_upcoming = 0', "m.maturity_rating IN ({$ratingPlaceholders})"];
+        self::appendProfileBlockClauses($profile, $where, $whereParams, 'm');
         $joins = [];
         $selectScore = 'm.is_featured AS relevance_score';
 
@@ -187,14 +232,14 @@ final class CatalogController
     }
 
     public static function searchAndBrowse(
-        string $maxRating,
+        array|string $profileOrRating,
         string $genre = 'All Titles',
         string $mediaType = 'all',
         string $query = '',
         ?string $profileId = null
     ): array {
         $result = self::browseWithPagination(
-            $maxRating,
+            $profileOrRating,
             [
                 'genre' => $genre,
                 'type' => $mediaType,
@@ -207,8 +252,12 @@ final class CatalogController
         return $result['items'];
     }
 
-    public static function getPopular(string $maxRating, ?string $profileId = null): array
+    public static function getPopular(array|string $profileOrRating, ?string $profileId = null): array
     {
+        $profile = self::resolveProfileContext($profileOrRating, $profileId);
+        $maxRating = (string)$profile['max_rating'];
+        $profileId = $profile['id'] ?? $profileId;
+
         $pdo = Database::connection();
         $allowedRatings = self::allowedRatings($maxRating);
         $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
@@ -227,7 +276,15 @@ final class CatalogController
             $params[] = $profileId;
         }
 
-        $params = array_merge($params, $allowedRatings);
+        $where = [
+            'm.is_upcoming = 0',
+            "m.maturity_rating IN ({$ratingPlaceholders})",
+            '(m.popularity_score >= 85 OR m.view_count >= 100000)',
+        ];
+        $whereParams = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $where, $whereParams, 'm');
+        $params = array_merge($params, $whereParams);
+        $whereSql = implode(' AND ', $where);
 
         $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
                        m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
@@ -237,9 +294,7 @@ final class CatalogController
                        {$watchlistSelect}, {$favoriteSelect}
                 FROM media_items m
                 {$joins}
-                WHERE m.is_upcoming = 0
-                  AND m.maturity_rating IN ({$ratingPlaceholders})
-                  AND (m.popularity_score >= 85 OR m.view_count >= 100000)
+                WHERE {$whereSql}
                 ORDER BY m.popularity_score DESC, m.view_count DESC
                 LIMIT 20";
 
@@ -248,8 +303,12 @@ final class CatalogController
         return $stmt->fetchAll();
     }
 
-    public static function getTrending(string $maxRating, ?string $profileId = null): array
+    public static function getTrending(array|string $profileOrRating, ?string $profileId = null): array
     {
+        $profile = self::resolveProfileContext($profileOrRating, $profileId);
+        $maxRating = (string)$profile['max_rating'];
+        $profileId = $profile['id'] ?? $profileId;
+
         $pdo = Database::connection();
         $allowedRatings = self::allowedRatings($maxRating);
         $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
@@ -268,7 +327,15 @@ final class CatalogController
             $params[] = $profileId;
         }
 
-        $params = array_merge($params, $allowedRatings);
+        $where = [
+            'm.is_upcoming = 0',
+            'm.trending_rank IS NOT NULL',
+            "m.maturity_rating IN ({$ratingPlaceholders})",
+        ];
+        $whereParams = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $where, $whereParams, 'm');
+        $params = array_merge($params, $whereParams);
+        $whereSql = implode(' AND ', $where);
 
         $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
                        m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
@@ -278,9 +345,7 @@ final class CatalogController
                        {$watchlistSelect}, {$favoriteSelect}
                 FROM media_items m
                 {$joins}
-                WHERE m.is_upcoming = 0
-                  AND m.trending_rank IS NOT NULL
-                  AND m.maturity_rating IN ({$ratingPlaceholders})
+                WHERE {$whereSql}
                 ORDER BY m.trending_rank ASC
                 LIMIT 20";
 
@@ -289,8 +354,12 @@ final class CatalogController
         return $stmt->fetchAll();
     }
 
-    public static function getUpcoming(string $maxRating, ?string $profileId = null): array
+    public static function getUpcoming(array|string $profileOrRating, ?string $profileId = null): array
     {
+        $profile = self::resolveProfileContext($profileOrRating, $profileId);
+        $maxRating = (string)$profile['max_rating'];
+        $profileId = $profile['id'] ?? $profileId;
+
         $pdo = Database::connection();
         $allowedRatings = self::allowedRatings($maxRating);
         $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
@@ -309,7 +378,14 @@ final class CatalogController
             $params[] = $profileId;
         }
 
-        $params = array_merge($params, $allowedRatings);
+        $where = [
+            'm.is_upcoming = 1',
+            "m.maturity_rating IN ({$ratingPlaceholders})",
+        ];
+        $whereParams = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $where, $whereParams, 'm');
+        $params = array_merge($params, $whereParams);
+        $whereSql = implode(' AND ', $where);
 
         $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
                        m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
@@ -319,8 +395,7 @@ final class CatalogController
                        {$watchlistSelect}, {$favoriteSelect}
                 FROM media_items m
                 {$joins}
-                WHERE m.is_upcoming = 1
-                  AND m.maturity_rating IN ({$ratingPlaceholders})
+                WHERE {$whereSql}
                 ORDER BY m.popularity_score DESC, m.release_year DESC
                 LIMIT 30";
 
@@ -352,54 +427,74 @@ final class CatalogController
         return $row ?: null;
     }
 
-    public static function toggleFavorite(string $profileId, string $maxRating, string $mediaId): array
+    public static function toggleFavorite(array|string $profileOrId, string $ratingOrMediaId, ?string $mediaId = null): array
     {
-        $media = self::findById($mediaId);
+        if (is_array($profileOrId)) {
+            $profile = $profileOrId;
+            $profileId = (string)$profile['id'];
+            $targetMediaId = $ratingOrMediaId;
+        } else {
+            $profileId = $profileOrId;
+            $profile = ['id' => $profileId, 'max_rating' => $ratingOrMediaId, 'blocked_genres' => [], 'blocked_media_ids' => []];
+            $targetMediaId = (string)$mediaId;
+        }
+
+        $media = self::findById($targetMediaId);
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed($media['maturity_rating'], $maxRating)) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
 
         $pdo = Database::connection();
         $exists = $pdo->prepare('SELECT 1 FROM favorites WHERE profile_id = :pid AND media_id = :mid LIMIT 1');
-        $exists->execute([':pid' => $profileId, ':mid' => $mediaId]);
+        $exists->execute([':pid' => $profileId, ':mid' => $targetMediaId]);
 
         if ($exists->fetchColumn()) {
             $pdo->prepare('DELETE FROM favorites WHERE profile_id = :pid AND media_id = :mid')
-                ->execute([':pid' => $profileId, ':mid' => $mediaId]);
-            return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'is_favorite' => false];
+                ->execute([':pid' => $profileId, ':mid' => $targetMediaId]);
+            return ['ok' => true, 'status' => 200, 'media_id' => $targetMediaId, 'is_favorite' => false];
         }
 
         $pdo->prepare('INSERT INTO favorites (profile_id, media_id) VALUES (:pid, :mid)')
-            ->execute([':pid' => $profileId, ':mid' => $mediaId]);
-        return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'is_favorite' => true];
+            ->execute([':pid' => $profileId, ':mid' => $targetMediaId]);
+        return ['ok' => true, 'status' => 200, 'media_id' => $targetMediaId, 'is_favorite' => true];
     }
 
-    public static function toggleWatchlist(string $profileId, string $maxRating, string $mediaId): array
+    public static function toggleWatchlist(array|string $profileOrId, string $ratingOrMediaId, ?string $mediaId = null): array
     {
-        $media = self::findById($mediaId);
+        if (is_array($profileOrId)) {
+            $profile = $profileOrId;
+            $profileId = (string)$profile['id'];
+            $targetMediaId = $ratingOrMediaId;
+        } else {
+            $profileId = $profileOrId;
+            $profile = ['id' => $profileId, 'max_rating' => $ratingOrMediaId, 'blocked_genres' => [], 'blocked_media_ids' => []];
+            $targetMediaId = (string)$mediaId;
+        }
+
+        $media = self::findById($targetMediaId);
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed($media['maturity_rating'], $maxRating)) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
 
         $pdo = Database::connection();
         $exists = $pdo->prepare('SELECT 1 FROM watchlist WHERE profile_id = :pid AND media_id = :mid LIMIT 1');
-        $exists->execute([':pid' => $profileId, ':mid' => $mediaId]);
+        $exists->execute([':pid' => $profileId, ':mid' => $targetMediaId]);
 
         if ($exists->fetchColumn()) {
             $pdo->prepare('DELETE FROM watchlist WHERE profile_id = :pid AND media_id = :mid')
-                ->execute([':pid' => $profileId, ':mid' => $mediaId]);
-            return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'in_watchlist' => false];
+                ->execute([':pid' => $profileId, ':mid' => $targetMediaId]);
+            return ['ok' => true, 'status' => 200, 'media_id' => $targetMediaId, 'in_watchlist' => false];
         }
 
         $pdo->prepare('INSERT INTO watchlist (profile_id, media_id) VALUES (:pid, :mid)')
-            ->execute([':pid' => $profileId, ':mid' => $mediaId]);
-        return ['ok' => true, 'status' => 200, 'media_id' => $mediaId, 'in_watchlist' => true];
+            ->execute([':pid' => $profileId, ':mid' => $targetMediaId]);
+        return ['ok' => true, 'status' => 200, 'media_id' => $targetMediaId, 'in_watchlist' => true];
     }
 
     public static function resolveMediaTracks(array $media): array
@@ -764,7 +859,7 @@ final class CatalogController
         $candidateMedia = trim((string)($input['media_id'] ?? ''));
         if ($candidateMedia !== '') {
             $media = self::findById($candidateMedia);
-            if ($media && Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            if ($media && !ProfileController::isMediaBlockedForProfile($profile, $media)) {
                 $mediaId = (string)$media['id'];
                 $mediaTitle = (string)$media['title'];
             }
@@ -1119,7 +1214,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
         $pdo = Database::connection();
@@ -1147,7 +1242,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.', 'comments' => []];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.', 'comments' => []];
         }
         $pdo = Database::connection();
@@ -1176,7 +1271,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
         $body = mb_substr(trim(strip_tags($rawBody)), 0, 600);
@@ -1211,7 +1306,7 @@ final class CatalogController
             return ['ok' => false, 'status' => 404, 'error' => 'Comment not found.'];
         }
         $media = self::findById((string)$comment['media_id']);
-        if (!$media || !Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (!$media || ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Not authorized to interact with this title.'];
         }
         $exists = $pdo->prepare('SELECT 1 FROM media_comment_flags WHERE comment_id = ? AND profile_id = ? LIMIT 1');
@@ -1340,7 +1435,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.', 'episodes' => [], 'seasons' => [], 'next_episode' => null];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.', 'episodes' => [], 'seasons' => [], 'next_episode' => null];
         }
 
@@ -1631,7 +1726,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
 
@@ -1650,8 +1745,19 @@ final class CatalogController
     public static function listReminders(array $profile): array
     {
         $pdo = Database::connection();
-        $stmt = $pdo->prepare('SELECT media_id FROM release_reminders WHERE profile_id = ? ORDER BY created_at DESC');
-        $stmt->execute([(string)$profile['id']]);
+        $allowedRatings = self::allowedRatings((string)$profile['max_rating']);
+        $ratingPh = implode(',', array_fill(0, count($allowedRatings), '?'));
+        $where = ['r.profile_id = ?', "m.maturity_rating IN ({$ratingPh})"];
+        $params = array_merge([(string)$profile['id']], $allowedRatings);
+        self::appendProfileBlockClauses($profile, $where, $params, 'm');
+        $stmt = $pdo->prepare(
+            'SELECT r.media_id
+             FROM release_reminders r
+             INNER JOIN media_items m ON m.id = r.media_id
+             WHERE ' . implode(' AND ', $where) . '
+             ORDER BY r.created_at DESC'
+        );
+        $stmt->execute($params);
         return array_column($stmt->fetchAll() ?: [], 'media_id');
     }
 
@@ -1661,7 +1767,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
 
@@ -1700,57 +1806,63 @@ final class CatalogController
     public static function getRecommendations(string $userId, array $profile): array
     {
         $maxRating = (string)$profile['max_rating'];
-        $allowedRatings = [];
-        $maxOrder = Security::MATURITY_ORDER[$maxRating] ?? 0;
-        foreach (Security::MATURITY_ORDER as $r => $lvl) {
-            if ($lvl <= $maxOrder) {
-                $allowedRatings[] = $r;
-            }
-        }
+        $allowedRatings = self::allowedRatings($maxRating);
         $inPh = implode(',', array_fill(0, count($allowedRatings), '?'));
         $pdo = Database::connection();
 
+        $histWhere = ['h.profile_id = ?', 'm.is_upcoming = 0', "m.maturity_rating IN ({$inPh})"];
+        $histParams = array_merge([(string)$profile['id']], $allowedRatings);
+        self::appendProfileBlockClauses($profile, $histWhere, $histParams, 'm');
+
         $histStmt = $pdo->prepare(
-            "SELECT m.id, m.title, m.director, m.media_type
+            'SELECT m.id, m.title, m.director, m.media_type
              FROM watch_history h
              INNER JOIN media_items m ON m.id = h.media_id
-             WHERE h.profile_id = ? AND m.is_upcoming = 0 AND m.maturity_rating IN ({$inPh})
+             WHERE ' . implode(' AND ', $histWhere) . '
              ORDER BY h.watched_at DESC
-             LIMIT 1"
+             LIMIT 1'
         );
-        $histStmt->execute(array_merge([(string)$profile['id']], $allowedRatings));
+        $histStmt->execute($histParams);
         $basis = $histStmt->fetch() ?: null;
         $reason = $basis ? "Because you watched {$basis['title']}" : 'Curated from popular titles in your vault';
 
         if ($basis) {
+            $recWhere = ['m.is_upcoming = 0', 'm.id <> ?', "m.maturity_rating IN ({$inPh})"];
+            $recWhereParams = array_merge([(string)$basis['id']], $allowedRatings);
+            self::appendProfileBlockClauses($profile, $recWhere, $recWhereParams, 'm');
+
             $recStmt = $pdo->prepare(
-                "SELECT m.id, m.title, m.media_type, m.maturity_rating, m.release_year, m.duration_label, m.backdrop_url,
+                'SELECT m.id, m.title, m.media_type, m.maturity_rating, m.release_year, m.duration_label, m.backdrop_url,
                         m.popularity_score, m.view_count,
                         COUNT(mg2.genre_id) AS shared_genres
                  FROM media_items m
                  LEFT JOIN media_genres mg2 ON mg2.media_id = m.id
                     AND mg2.genre_id IN (SELECT genre_id FROM media_genres WHERE media_id = ?)
-                 WHERE m.is_upcoming = 0 AND m.id <> ? AND m.maturity_rating IN ({$inPh})
+                 WHERE ' . implode(' AND ', $recWhere) . '
                  GROUP BY m.id
                  ORDER BY (shared_genres * 4 + IF(m.director = ?, 3, 0) + IF(m.media_type = ?, 1, 0)) DESC,
                           m.popularity_score DESC
-                 LIMIT 6"
+                 LIMIT 6'
             );
             $recStmt->execute(array_merge(
-                [(string)$basis['id'], (string)$basis['id']],
-                $allowedRatings,
+                [(string)$basis['id']],
+                $recWhereParams,
                 [(string)$basis['director'], (string)$basis['media_type']]
             ));
         } else {
+            $recWhere = ['m.is_upcoming = 0', "m.maturity_rating IN ({$inPh})"];
+            $recParams = $allowedRatings;
+            self::appendProfileBlockClauses($profile, $recWhere, $recParams, 'm');
+
             $recStmt = $pdo->prepare(
-                "SELECT m.id, m.title, m.media_type, m.maturity_rating, m.release_year, m.duration_label, m.backdrop_url,
+                'SELECT m.id, m.title, m.media_type, m.maturity_rating, m.release_year, m.duration_label, m.backdrop_url,
                         m.popularity_score, m.view_count
                  FROM media_items m
-                 WHERE m.is_upcoming = 0 AND m.maturity_rating IN ({$inPh})
+                 WHERE ' . implode(' AND ', $recWhere) . '
                  ORDER BY m.popularity_score DESC, m.view_count DESC
-                 LIMIT 6"
+                 LIMIT 6'
             );
-            $recStmt->execute($allowedRatings);
+            $recStmt->execute($recParams);
         }
 
         return [
@@ -1871,6 +1983,9 @@ final class CatalogController
         $rows = $stmt->fetchAll() ?: [];
 
         $collections = [];
+        $itemWhere = ['ci.collection_id = ?', "m.maturity_rating IN ({$ratingPlaceholders})"];
+        $itemWhereBaseParams = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $itemWhere, $itemWhereBaseParams, 'm');
         $itemStmt = $pdo->prepare(
             "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis,
                     m.director, m.release_year, m.country, m.duration_label, m.duration_seconds,
@@ -1878,12 +1993,12 @@ final class CatalogController
                     m.is_upcoming, m.release_date_label, m.release_status, m.popularity_score, m.view_count
              FROM collection_items ci
              INNER JOIN media_items m ON m.id = ci.media_id
-             WHERE ci.collection_id = ? AND m.maturity_rating IN ({$ratingPlaceholders})
+             WHERE " . implode(' AND ', $itemWhere) . "
              ORDER BY ci.sort_order ASC, ci.added_at ASC"
         );
 
         foreach ($rows as $row) {
-            $itemStmt->execute(array_merge([(string)$row['id']], $allowedRatings));
+            $itemStmt->execute(array_merge([(string)$row['id']], $itemWhereBaseParams));
             $items = $itemStmt->fetchAll() ?: [];
             $collections[] = [
                 'id' => (string)$row['id'],
@@ -1944,7 +2059,7 @@ final class CatalogController
                     continue;
                 }
                 $media = self::findById(trim($rawId));
-                if ($media && Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+                if ($media && !ProfileController::isMediaBlockedForProfile($profile, $media)) {
                     $insertItem->execute([':cid' => $collectionId, ':mid' => (string)$media['id'], ':ord' => $ord]);
                     $ord++;
                 }
@@ -2018,7 +2133,7 @@ final class CatalogController
                             continue;
                         }
                         $media = self::findById($mid);
-                        if ($media && Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+                        if ($media && !ProfileController::isMediaBlockedForProfile($profile, $media)) {
                             $seen[$mid] = true;
                             $validIds[] = (string)$media['id'];
                         }
@@ -2058,7 +2173,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
 
@@ -2147,15 +2262,19 @@ final class CatalogController
             ];
         }
 
+        $remWhere = ['r.profile_id = ?', "m.maturity_rating IN ({$ratingPlaceholders})"];
+        $remParams = array_merge([$profileId], $allowedRatings);
+        self::appendProfileBlockClauses($profile, $remWhere, $remParams, 'm');
+
         $remStmt = $pdo->prepare(
             "SELECT r.media_id, r.created_at, m.title, m.is_upcoming, m.release_date_label, m.maturity_rating
              FROM release_reminders r
              INNER JOIN media_items m ON m.id = r.media_id
-             WHERE r.profile_id = ? AND m.maturity_rating IN ({$ratingPlaceholders})
+             WHERE " . implode(' AND ', $remWhere) . "
              ORDER BY r.created_at DESC
              LIMIT 20"
         );
-        $remStmt->execute(array_merge([$profileId], $allowedRatings));
+        $remStmt->execute($remParams);
         $remRows = $remStmt->fetchAll() ?: [];
         foreach ($remRows as $rem) {
             $tsStr = (string)$rem['created_at'];
@@ -2483,28 +2602,26 @@ final class CatalogController
     public static function listBookmarks(string $userId, array $profile, ?string $mediaId = null, ?string $episodeId = null): array
     {
         $pdo = Database::connection();
-        $allowedRatings = array_keys(array_filter(
-            Security::MATURITY_ORDER,
-            static fn(int $lvl): bool => $lvl <= (Security::MATURITY_ORDER[(string)$profile['max_rating']] ?? 0)
-        ));
+        $allowedRatings = self::allowedRatings((string)$profile['max_rating']);
         $ratingPh = implode(',', array_fill(0, count($allowedRatings), '?'));
-        $params = [(string)$profile['id'], $userId];
-        $where = "b.profile_id = ? AND b.user_id = ? AND m.maturity_rating IN ({$ratingPh})";
-        $params = array_merge($params, $allowedRatings);
+        $where = ['b.profile_id = ?', 'b.user_id = ?', "m.maturity_rating IN ({$ratingPh})"];
+        $params = array_merge([(string)$profile['id'], $userId], $allowedRatings);
+        self::appendProfileBlockClauses($profile, $where, $params, 'm');
 
         if ($mediaId !== null && $mediaId !== '') {
-            $where .= ' AND b.media_id = ?';
+            $where[] = 'b.media_id = ?';
             $params[] = $mediaId;
         }
         if ($episodeId !== null) {
             if ($episodeId === '') {
-                $where .= ' AND b.episode_id IS NULL';
+                $where[] = 'b.episode_id IS NULL';
             } else {
-                $where .= ' AND b.episode_id = ?';
+                $where[] = 'b.episode_id = ?';
                 $params[] = $episodeId;
             }
         }
 
+        $whereSql = implode(' AND ', $where);
         $orderBy = ($mediaId !== null && $mediaId !== '') ? 'b.position_sec ASC' : 'b.created_at DESC';
         $sql = "SELECT b.id, b.media_id, b.episode_id, b.position_sec, b.note, b.created_at,
                        m.title, m.media_type, m.maturity_rating,
@@ -2513,7 +2630,7 @@ final class CatalogController
                 FROM media_bookmarks b
                 INNER JOIN media_items m ON m.id = b.media_id
                 LEFT JOIN media_episodes e ON e.id = b.episode_id AND e.media_id = b.media_id
-                WHERE {$where}
+                WHERE {$whereSql}
                 ORDER BY {$orderBy}
                 LIMIT 100";
 
@@ -2528,7 +2645,7 @@ final class CatalogController
         if (!$media) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
         }
-        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
             return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
         }
 

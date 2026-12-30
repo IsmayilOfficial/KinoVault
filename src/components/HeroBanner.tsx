@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Film, Info, Play, Plus } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, Film, Info, Play, Plus, Shuffle } from 'lucide-react';
 import type { MediaItem } from '../types';
 
 interface HeroBannerProps {
@@ -7,11 +7,12 @@ interface HeroBannerProps {
   onPlay: (item: MediaItem) => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
+  onSurpriseMe?: () => void;
 }
 
 const ROTATE_INTERVAL_MS = 7000;
 
-export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist }: HeroBannerProps) {
+export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist, onSurpriseMe }: HeroBannerProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
@@ -173,6 +174,17 @@ export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist }: Her
                 </>
               )}
             </button>
+
+            {onSurpriseMe && (
+              <button
+                type="button"
+                onClick={onSurpriseMe}
+                className="px-4 py-3 bg-black/40 hover:bg-white/10 border border-white/15 text-[#F5F5F7] text-sm font-medium rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+              >
+                <Shuffle className="w-4 h-4 text-[#E50914]" />
+                Surprise Me
+              </button>
+            )}
           </div>
         </div>
 

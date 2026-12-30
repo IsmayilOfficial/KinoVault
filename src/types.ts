@@ -51,6 +51,36 @@ export interface UserProfile {
   isPrimary: boolean;
   pinLockedUntil: number;
   defaultSubtitleCode?: string | null;
+  blockedGenres?: string[];
+  blockedMediaIds?: string[];
+  dailyLimitMinutes?: number | null;
+  dailyWatchSeconds?: number;
+  dailyWatchDate?: string;
+  kidsExitPinRequired?: boolean;
+  hasKidsExitPin?: boolean;
+}
+
+export interface ProfileTopGenreStat {
+  genre: string;
+  titlesCount: number;
+  watchSeconds: number;
+  sharePercent: number;
+}
+
+export interface ProfileStatsResponse {
+  totalWatched: number;
+  completedCount: number;
+  inProgressCount: number;
+  totalWatchSeconds: number;
+  ratingsCount: number;
+  commentsCount: number;
+  bookmarksCount: number;
+  watchlistCount: number;
+  favoritesCount: number;
+  dailyLimitMinutes: number | null;
+  dailyWatchSeconds: number;
+  dailyWatchDate: string;
+  topGenres: ProfileTopGenreStat[];
 }
 
 export interface AuthStateResponse {

@@ -66,7 +66,7 @@ if ($action === 'drm_key') {
     exit;
 }
 
-// JSON endpoint for upcoming releases filtered by active profile maturity limit
+// JSON endpoint for upcoming releases filtered by active profile parental rules
 if ($action === 'upcoming' && $_SERVER['REQUEST_METHOD'] === 'GET') {
     header('Content-Type: application/json; charset=utf-8');
     $active = ($userId && $profileId) ? ProfileController::getActiveProfile($userId, $profileId) : null;
@@ -75,7 +75,7 @@ if ($action === 'upcoming' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         echo json_encode(['error' => 'Active profile required.']);
         exit;
     }
-    $items = CatalogController::getUpcoming($active['max_rating'], $profileId);
+    $items = CatalogController::getUpcoming($active, $profileId);
     echo json_encode([
         'items' => $items,
         'total_allowed_count' => count($items),
@@ -83,7 +83,7 @@ if ($action === 'upcoming' && $_SERVER['REQUEST_METHOD'] === 'GET') {
     exit;
 }
 
-// JSON endpoint for popular titles filtered by active profile maturity limit
+// JSON endpoint for popular titles filtered by active profile parental rules
 if ($action === 'popular' && $_SERVER['REQUEST_METHOD'] === 'GET') {
     header('Content-Type: application/json; charset=utf-8');
     $active = ($userId && $profileId) ? ProfileController::getActiveProfile($userId, $profileId) : null;
@@ -92,7 +92,7 @@ if ($action === 'popular' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         echo json_encode(['error' => 'Active profile required.']);
         exit;
     }
-    $items = CatalogController::getPopular($active['max_rating'], $profileId);
+    $items = CatalogController::getPopular($active, $profileId);
     echo json_encode([
         'items' => $items,
         'total_allowed_count' => count($items),
@@ -110,7 +110,7 @@ if ($action === 'catalog' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         exit;
     }
     $result = CatalogController::browseWithPagination(
-        $active['max_rating'],
+        $active,
         [
             'genre' => (string)($_GET['genre'] ?? 'All Titles'),
             'type' => (string)($_GET['type'] ?? 'all'),
@@ -124,7 +124,7 @@ if ($action === 'catalog' && $_SERVER['REQUEST_METHOD'] === 'GET') {
         ],
         $profileId
     );
-    $facets = CatalogController::getFacetOptions($active['max_rating']);
+    $facets = CatalogController::getFacetOptions($active);
     echo json_encode([
         'genres' => array_merge(['All Titles'], $facets['genres']),
         'countries' => $facets['countries'],
@@ -148,6 +148,8 @@ if (($_GET['published'] ?? '') === '1') {
     $flashSuccess = 'Issue report submitted to your household admin.';
 } elseif (($_GET['issue_updated'] ?? '') === '1') {
     $flashSuccess = 'Issue ticket reply and status updated.';
+} elseif (($_GET['parental_updated'] ?? '') === '1') {
+    $flashSuccess = 'Parental controls, genre blocks, and daily limits saved.';
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -179,12 +181,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         header('Location: /?action=login');
         exit;
     } elseif ($action === 'select_profile' && $userId) {
-        $res = ProfileController::selectProfile($userId, (string)($_POST['profile_id'] ?? ''), $_POST['pin'] ?? null);
+        $res = ProfileController::selectProfile(
+            $userId,
+            (string)($_POST['profile_id'] ?? ''),
+            $_POST['pin'] ?? null,
+            $_POST['kids_exit_pin'] ?? null
+        );
         if ($res['ok']) {
             header('Location: /?action=home');
             exit;
         }
         $flashError = $res['error'] ?? 'Profile lock error';
+    } elseif ($action === 'lock_profile' && $userId) {
+        $res = ProfileController::lockActiveProfile(
+            $userId,
+            is_string($profileId) ? $profileId : null,
+            $_POST['kids_exit_pin'] ?? ($_POST['pin'] ?? null)
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=profiles');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to switch out of Kids profile.';
     } elseif ($action === 'update_profile' && $userId && $profileId) {
         $hasSubPref = array_key_exists('default_subtitle_code', $_POST);
         $res = ProfileController::updateBasicInfo(
@@ -198,13 +222,57 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         );
         $flashSuccess = $res['ok'] ? 'Profile updated.' : '';
         $flashError = $res['error'] ?? '';
+    } elseif ($action === 'update_parental_controls' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = ProfileController::updateParentalControls(
+            $userId,
+            $active,
+            trim((string)($_POST['target_profile_id'] ?? '')),
+            $_POST
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=home&parental_updated=1#admin-parental');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to save parental controls.';
+    } elseif ($action === 'record_progress' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $epId = isset($_POST['episode_id']) && trim((string)$_POST['episode_id']) !== '' ? trim((string)$_POST['episode_id']) : null;
+        $res = ProfileController::recordWatchProgress(
+            $userId,
+            $active,
+            $mediaId,
+            (int)($_POST['position_seconds'] ?? 0),
+            (int)($_POST['duration_seconds'] ?? 24),
+            (int)($_POST['watched_delta_sec'] ?? 0),
+            $epId
+        );
+        header('Content-Type: application/json; charset=utf-8');
+        http_response_code((int)$res['status']);
+        echo json_encode($res);
+        exit;
     } elseif ($action === 'toggle_favorite' && $userId && $profileId) {
         $active = ProfileController::getActiveProfile($userId, $profileId);
         if (!$active) {
             http_response_code(401);
             exit('Active profile required');
         }
-        $res = CatalogController::toggleFavorite($profileId, $active['max_rating'], (string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::toggleFavorite($active, (string)($_POST['media_id'] ?? ''));
         if ($wantsJson()) {
             header('Content-Type: application/json; charset=utf-8');
             http_response_code((int)$res['status']);
@@ -222,7 +290,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             http_response_code(401);
             exit('Active profile required');
         }
-        $res = CatalogController::toggleWatchlist($profileId, $active['max_rating'], (string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::toggleWatchlist($active, (string)($_POST['media_id'] ?? ''));
         if ($wantsJson()) {
             header('Content-Type: application/json; charset=utf-8');
             http_response_code((int)$res['status']);
@@ -603,11 +671,11 @@ $isBrowseMode = $action === 'browse'
     || ($statusFilter !== '' && $statusFilter !== 'all')
     || ($sortFilter !== '' && $sortFilter !== 'featured');
 
-$facets = $activeProfile ? CatalogController::getFacetOptions($activeProfile['max_rating']) : ['countries' => [], 'years' => [], 'genres' => []];
+$facets = $activeProfile ? CatalogController::getFacetOptions($activeProfile) : ['countries' => [], 'years' => [], 'genres' => []];
 $browseResult = $activeProfile
     ? ($isBrowseMode
         ? CatalogController::browseWithPagination(
-            $activeProfile['max_rating'],
+            $activeProfile,
             [
                 'genre' => $genre,
                 'type' => $mediaType,
@@ -622,7 +690,7 @@ $browseResult = $activeProfile
             $profileId
         )
         : [
-            'items' => CatalogController::searchAndBrowse($activeProfile['max_rating'], 'All Titles', 'all', '', $profileId),
+            'items' => CatalogController::searchAndBrowse($activeProfile, 'All Titles', 'all', '', $profileId),
             'total_count' => 0,
             'page' => 1,
             'page_size' => 60,
@@ -632,19 +700,19 @@ $browseResult = $activeProfile
 
 $catalog = $browseResult['items'];
 $popular = ($activeProfile && !$isBrowseMode)
-    ? CatalogController::getPopular($activeProfile['max_rating'], $profileId)
+    ? CatalogController::getPopular($activeProfile, $profileId)
     : [];
 $trending = ($activeProfile && !$isBrowseMode)
-    ? CatalogController::getTrending($activeProfile['max_rating'], $profileId)
+    ? CatalogController::getTrending($activeProfile, $profileId)
     : [];
 $upcoming = ($activeProfile && !$isBrowseMode)
-    ? CatalogController::getUpcoming($activeProfile['max_rating'], $profileId)
+    ? CatalogController::getUpcoming($activeProfile, $profileId)
     : [];
 
 $detailItem = null;
 if ($activeProfile && $action === 'detail' && !empty($_GET['id'])) {
     $candidate = CatalogController::findById((string)$_GET['id'], $profileId);
-    if ($candidate && Security::isRatingAllowed((string)$candidate['maturity_rating'], (string)$activeProfile['max_rating'])) {
+    if ($candidate && !ProfileController::isMediaBlockedForProfile($activeProfile, $candidate)) {
         $detailItem = $candidate;
     } else {
         $flashError = 'Title unavailable or restricted for this profile.';
@@ -908,6 +976,17 @@ if ($action === 'bookmarks' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJso
     exit;
 }
 
+if ($action === 'profile_stats' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    echo json_encode(ProfileController::getProfileStats($userId, $activeProfile));
+    exit;
+}
+
 if ($action === 'admin_export' && $_SERVER['REQUEST_METHOD'] === 'GET') {
     if (!$userId || !$activeProfile) {
         http_response_code(401);
@@ -967,7 +1046,7 @@ $buildBrowseUrl = static function (array $overrides = []) use (
 };
 
 $renderCard = static function (array $item, array $profile, string $csrfToken, bool $browseCard = false): void {
-    if (!Security::isRatingAllowed((string)$item['maturity_rating'], (string)$profile['max_rating'])) {
+    if (ProfileController::isMediaBlockedForProfile($profile, $item)) {
         return;
     }
     $displayRating = Security::displayAgeRating((string)$item['maturity_rating'], (string)$item['media_type']);
@@ -1313,6 +1392,7 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           <a href="#support-issues" class="btn btn-secondary">Support &amp; Issues</a>
           <?php if ($isPrimaryAdminProfile): ?>
             <a href="#admin-studio" class="btn btn-secondary">Admin Studio</a>
+            <a href="#admin-parental" class="btn btn-secondary">Parental Controls</a>
             <a href="#admin-activity" class="btn btn-secondary">
               Activity Log (<?= (int)$mediaActivityResult['counts']['all'] ?>)
             </a>
@@ -1325,9 +1405,22 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
               <?php endif; ?>
             </a>
           <?php endif; ?>
-          <span style="font-size:12px;color:#9CA3AF;">
+          <a href="#profile-stats" class="btn btn-secondary">
             <?= Security::e((string)$activeProfile['name']) ?> &middot; Max <?= Security::e((string)$activeProfile['max_rating']) ?>
-          </span>
+            <?php if (!empty($activeProfile['daily_limit_minutes'])): ?>
+              <?php $remMin = max(0, (int)ceil(((int)$activeProfile['daily_limit_minutes'] * 60 - (int)$activeProfile['daily_watch_seconds']) / 60)); ?>
+              &middot; <?= $remMin === 0 ? 'Limit Reached' : "{$remMin}m left" ?>
+            <?php endif; ?>
+          </a>
+        <?php endif; ?>
+        <?php if ($activeProfile): ?>
+          <form method="post" action="/?action=lock_profile" style="margin:0;display:flex;gap:6px;align-items:center;">
+            <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+            <?php if (!empty($activeProfile['is_kids']) && !empty($activeProfile['kids_exit_pin_required'])): ?>
+              <input type="password" name="kids_exit_pin" inputmode="numeric" maxlength="6" placeholder="Kids Exit PIN" style="width:110px;" required />
+            <?php endif; ?>
+            <button type="submit" class="btn btn-secondary">Switch Profile</button>
+          </form>
         <?php endif; ?>
         <form method="post" action="/?action=logout" style="margin:0;">
           <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
@@ -2020,7 +2113,131 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           <?php endif; ?>
         </section>
       <?php endif; ?>
+
+      <!-- Admin Parental Controls, Genre Blocks, Daily Limits & Kids Lock -->
+      <?php $householdProfiles = ProfileController::listHouseholdProfiles($userId); ?>
+      <section class="admin-panel" id="admin-parental">
+        <h2 class="section-title" style="margin-top:0;">
+          Parental Controls, Genre Blocks &amp; Daily Screen-Time
+          <span class="section-pill">Primary Admin</span>
+        </h2>
+        <div style="display:flex;flex-direction:column;gap:16px;">
+          <?php foreach ($householdProfiles as $hp): ?>
+            <?php
+            $hpGenres = is_array($hp['blocked_genres'] ?? null) ? $hp['blocked_genres'] : [];
+            $hpMediaIds = is_array($hp['blocked_media_ids'] ?? null) ? $hp['blocked_media_ids'] : [];
+            $hpUsedMin = (int)floor(((int)($hp['daily_watch_seconds'] ?? 0)) / 60);
+            ?>
+            <form method="post" action="/?action=update_parental_controls" style="background:#0B0D12;border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:16px;display:flex;flex-direction:column;gap:12px;">
+              <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+              <input type="hidden" name="target_profile_id" value="<?= Security::e((string)$hp['id']) ?>" />
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:15px;"><?= Security::e((string)$hp['name']) ?></strong>
+                  <?php if ((int)$hp['is_kids'] === 1): ?><span class="section-pill">Kids Profile</span><?php endif; ?>
+                  <?php if ((int)$hp['is_primary'] === 1): ?><span class="section-pill">Primary Admin</span><?php endif; ?>
+                </div>
+                <span style="font-size:12px;color:#9CA3AF;font-variant-numeric:tabular-nums;">
+                  Today: <?= $hpUsedMin ?>m<?= !empty($hp['daily_limit_minutes']) ? ' / ' . (int)$hp['daily_limit_minutes'] . 'm limit' : ' (Unlimited)' ?>
+                </span>
+              </div>
+
+              <div class="admin-grid">
+                <label class="field">
+                  <span>Max Maturity Rating</span>
+                  <select name="max_rating" <?= (int)$hp['is_kids'] === 1 ? 'disabled' : '' ?>>
+                    <?php foreach (['G', 'PG', 'PG-13', 'R'] as $rOpt): ?>
+                      <option value="<?= $rOpt ?>" <?= ((string)$hp['max_rating']) === $rOpt ? 'selected' : '' ?>><?= $rOpt ?></option>
+                    <?php endforeach; ?>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Daily Watch Limit</span>
+                  <select name="daily_limit_minutes">
+                    <option value="" <?= empty($hp['daily_limit_minutes']) ? 'selected' : '' ?>>Unlimited</option>
+                    <?php foreach ([15, 30, 45, 60, 90, 120, 180] as $mins): ?>
+                      <option value="<?= $mins ?>" <?= ((int)($hp['daily_limit_minutes'] ?? 0)) === $mins ? 'selected' : '' ?>><?= $mins ?> min / day</option>
+                    <?php endforeach; ?>
+                  </select>
+                </label>
+                <?php if ((int)$hp['is_kids'] === 1): ?>
+                  <label class="field">
+                    <span>Kids Exit PIN (4–6 digits)</span>
+                    <input type="password" name="kids_exit_pin" inputmode="numeric" maxlength="6" placeholder="<?= !empty($hp['has_kids_exit_pin']) ? 'PIN configured (leave blank to keep)' : 'Set 4–6 digit PIN' ?>" />
+                  </label>
+                <?php endif; ?>
+              </div>
+
+              <div>
+                <div style="font-size:12px;color:#9CA3AF;margin-bottom:6px;">Blocked Genres</div>
+                <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                  <?php foreach (['Sci-Fi', 'Thriller & Noir', 'Drama', 'Documentary', 'Animation', 'Family'] as $gOpt): ?>
+                    <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#E5E7EB;">
+                      <input type="checkbox" name="blocked_genres[]" value="<?= Security::e($gOpt) ?>" <?= in_array($gOpt, $hpGenres, true) ? 'checked' : '' ?> />
+                      <?= Security::e($gOpt) ?>
+                    </label>
+                  <?php endforeach; ?>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;">
+                <?php if ((int)$hp['is_kids'] === 1): ?>
+                  <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#E5E7EB;">
+                    <input type="checkbox" name="kids_exit_pin_required" value="1" <?= !empty($hp['kids_exit_pin_required']) ? 'checked' : '' ?> />
+                    Require PIN to exit Kids profile
+                  </label>
+                <?php endif; ?>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#E5E7EB;">
+                  <input type="checkbox" name="reset_daily_watch" value="1" />
+                  Reset today&apos;s watch timer
+                </label>
+                <button type="submit" class="btn" style="margin-left:auto;">Save Rules for <?= Security::e((string)$hp['name']) ?></button>
+              </div>
+            </form>
+          <?php endforeach; ?>
+        </div>
+      </section>
     <?php endif; ?>
+
+    <!-- Profile Watch Stats & Top Genres Summary -->
+    <?php $profileStatsPayload = ProfileController::getProfileStats($userId, $activeProfile); ?>
+    <?php $pStats = $profileStatsPayload['stats']; ?>
+    <section class="admin-panel" id="profile-stats">
+      <h2 class="section-title" style="margin-top:0;">
+        <?= Security::e((string)$activeProfile['name']) ?> &mdash; Viewing Stats &amp; Top Genres
+        <span class="section-pill">Profile Insights</span>
+      </h2>
+      <div class="admin-grid" style="margin-bottom:14px;">
+        <div class="activity-row">
+          <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Total Watch Time</div>
+          <div style="font-size:20px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;"><?= (int)floor(((int)$pStats['total_watch_seconds']) / 60) ?>m</div>
+        </div>
+        <div class="activity-row">
+          <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Titles Watched</div>
+          <div style="font-size:20px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;"><?= (int)$pStats['titles_watched'] ?> (<?= (int)$pStats['completed_count'] ?> completed)</div>
+        </div>
+        <div class="activity-row">
+          <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Bookmarks &amp; Ratings</div>
+          <div style="font-size:20px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;"><?= (int)$pStats['bookmarks_count'] ?> bookmarks &middot; <?= (int)$pStats['ratings_count'] ?> ratings</div>
+        </div>
+        <?php if (!empty($pStats['daily_limit_minutes'])): ?>
+          <div class="activity-row">
+            <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Daily Screen-Time</div>
+            <div style="font-size:20px;font-weight:700;color:<?= !empty($pStats['daily_limit_reached']) ? '#FCA5A5' : '#6EE7B7' ?>;font-variant-numeric:tabular-nums;">
+              <?= (int)floor(((int)$pStats['daily_watch_seconds']) / 60) ?>m / <?= (int)$pStats['daily_limit_minutes'] ?>m
+            </div>
+          </div>
+        <?php endif; ?>
+      </div>
+      <?php if (!empty($pStats['top_genres'])): ?>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <span style="font-size:12px;color:#9CA3AF;">Top Genres:</span>
+          <?php foreach ($pStats['top_genres'] as $tg): ?>
+            <span class="section-pill" style="color:#F5F5F7;"><?= Security::e((string)$tg['genre']) ?> &middot; <?= (int)$tg['count'] ?></span>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+    </section>
 
     <!-- Viewer Support & Issue Reporting Section (All Active Profiles) -->
     <section class="admin-panel" id="support-issues">

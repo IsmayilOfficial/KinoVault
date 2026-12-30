@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Keyboard, MessageSquareWarning, Shield } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { ArrowLeft, Clock, FastForward, Keyboard, MessageSquareWarning, Rewind, Shield, Zap } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
 import type {
   AudioTrackOption,
@@ -12,6 +12,7 @@ import type {
   StreamTicketResponse,
   SubtitleTrackOption,
 } from '../types';
+import { useToast } from './ToastContainer';
 import { PlayerBookmarksMenu } from './player/PlayerBookmarksMenu';
 import { PlayerControlsBar } from './player/PlayerControlsBar';
 import { AudioSubtitlesMenu, ChaptersMenu, SleepTimerMenu } from './player/PlayerMenus';
@@ -47,9 +48,16 @@ interface VideoPlayerModalProps {
   nextItem?: MediaItem | null;
   profileId?: string;
   defaultSubtitleCode?: string | null;
+  dailyLimitMinutes?: number | null;
+  dailyWatchSeconds?: number;
   initialPositionSeconds?: number | null;
   onClose: () => void;
   onProgressUpdated: (mediaId: string, positionSeconds: number, episodeId?: string | null) => void;
+  onDailyUsageUpdated?: (usage: {
+    dailyWatchSeconds: number;
+    dailyLimitMinutes: number | null;
+    dailyLimitReached: boolean;
+  }) => void;
   onPlayNext?: (item: MediaItem) => void;
   onPlayEpisode?: (item: MediaItem, episode: EpisodeItem) => void;
   onReportIssue?: (item: MediaItem) => void;
@@ -62,17 +70,28 @@ export function VideoPlayerModal({
   nextItem = null,
   profileId,
   defaultSubtitleCode = null,
+  dailyLimitMinutes = null,
+  dailyWatchSeconds = 0,
   initialPositionSeconds = null,
   onClose,
   onProgressUpdated,
+  onDailyUsageUpdated,
   onPlayNext,
   onPlayEpisode,
   onReportIssue,
 }: VideoPlayerModalProps) {
+  const { showToast } = useToast();
   const containerRef = useRef<HTMLDivElement>(null);
+  const videoStageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const lastProgressTickRef = useRef<number>(Date.now());
+  const holdTimerRef = useRef<number | null>(null);
+  const holdPreviousRateRef = useRef<number>(1);
+  const suppressNextClickRef = useRef<boolean>(false);
+  const pendingTapRef = useRef<{ time: number; zone: 'left' | 'right' | 'center'; timer: number | null } | null>(null);
+  const seekHudTimerRef = useRef<number | null>(null);
 
   const initialPrefs = useMemo(() => loadPlayerPrefs(profileId), [profileId]);
 
@@ -146,6 +165,11 @@ export function VideoPlayerModal({
   const [sleepPausedVisible, setSleepPausedVisible] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
+  const [holdSpeedActive, setHoldSpeedActive] = useState(false);
+  const [seekHud, setSeekHud] = useState<{ side: 'left' | 'right'; label: string } | null>(null);
+  const [dailyLimitReached, setDailyLimitReached] = useState(() =>
+    Boolean(dailyLimitMinutes && dailyLimitMinutes > 0 && dailyWatchSeconds >= dailyLimitMinutes * 60)
+  );
 
   const pipSupported = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
 
@@ -247,12 +271,19 @@ export function VideoPlayerModal({
       })
       .catch((err) => {
         if (!active) return;
-        setStreamError(err instanceof ApiError ? err.message : 'Unable to authorize stream license.');
+        const message = err instanceof ApiError ? err.message : 'Unable to authorize stream license.';
+        if (err instanceof ApiError && err.status === 403 && /daily screen-time/i.test(err.message)) {
+          setDailyLimitReached(true);
+          showToast(message, 'error');
+          return;
+        }
+        setStreamError(message);
+        showToast(message, 'error');
       });
     return () => {
       active = false;
     };
-  }, [episode, item.id]);
+  }, [episode, item.id, showToast]);
 
   const upNextTarget = useMemo<UpNextTarget | null>(() => {
     if (episode && nextEpisode && onPlayEpisode) {
@@ -357,32 +388,65 @@ export function VideoPlayerModal({
   );
 
   const persistProgress = useCallback(
-    async (pos: number) => {
+    async (pos: number, countElapsed = false) => {
       try {
+        const now = Date.now();
+        const elapsed = countElapsed
+          ? Math.max(0, Math.min(15, Math.round((now - lastProgressTickRef.current) / 1000)))
+          : 0;
+        lastProgressTickRef.current = now;
         const rounded = Math.max(0, Math.round(pos));
-        await apiRequest(`/api/progress/${item.id}`, {
+        const res = await apiRequest<{
+          dailyWatchSeconds?: number;
+          dailyLimitMinutes?: number | null;
+          dailyLimitReached?: boolean;
+        }>(`/api/progress/${item.id}`, {
           method: 'PUT',
           body: {
             positionSeconds: rounded,
+            ...(elapsed > 0 ? { watchedDeltaSec: elapsed } : {}),
             ...(episode ? { episodeId: episode.id } : {}),
           },
         });
         onProgressUpdated(item.id, rounded >= duration - 1 ? 0 : rounded, episode?.id ?? null);
+        if (typeof res.dailyWatchSeconds === 'number') {
+          onDailyUsageUpdated?.({
+            dailyWatchSeconds: res.dailyWatchSeconds,
+            dailyLimitMinutes: res.dailyLimitMinutes ?? null,
+            dailyLimitReached: Boolean(res.dailyLimitReached),
+          });
+        }
+        if (res.dailyLimitReached) {
+          const vid = videoRef.current;
+          if (vid && !vid.paused) vid.pause();
+          setDailyLimitReached(true);
+          setControlsVisible(true);
+          showToast('Daily screen-time limit reached for this profile.', 'error');
+        }
       } catch {
         // Ignore transient network errors
       }
     },
-    [duration, episode, item.id, onProgressUpdated]
+    [duration, episode, item.id, onDailyUsageUpdated, onProgressUpdated, showToast]
   );
 
   const handleClose = useCallback(() => {
     const vid = videoRef.current;
-    if (vid && streamUrl) void persistProgress(vid.currentTime);
+    if (vid && streamUrl) void persistProgress(vid.currentTime, !vid.paused);
     if (document.pictureInPictureElement) {
       void document.exitPictureInPicture().catch(() => {});
     }
     onClose();
   }, [onClose, persistProgress, streamUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      if (seekHudTimerRef.current !== null) window.clearTimeout(seekHudTimerRef.current);
+      if (pendingTapRef.current?.timer) window.clearTimeout(pendingTapRef.current.timer);
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+    };
+  }, []);
 
   // Sleep timer countdown
   useEffect(() => {
@@ -390,29 +454,40 @@ export function VideoPlayerModal({
     if (sleepRemainingSec <= 0) {
       const vid = videoRef.current;
       if (vid && !vid.paused) vid.pause();
-      if (vid && streamUrl) void persistProgress(vid.currentTime);
+      if (vid && streamUrl) void persistProgress(vid.currentTime, false);
       setSleepTimerMode('off');
       setSleepRemainingSec(null);
       setSleepPausedVisible(true);
       setControlsVisible(true);
+      showToast('Sleep timer complete. Playback paused.', 'info');
       return;
     }
     const id = window.setTimeout(() => {
       setSleepRemainingSec((prev) => (prev === null ? null : prev - 1));
     }, 1000);
     return () => window.clearTimeout(id);
-  }, [persistProgress, sleepRemainingSec, sleepTimerMode, streamUrl]);
+  }, [persistProgress, showToast, sleepRemainingSec, sleepTimerMode, streamUrl]);
 
-  const handleSelectSleepMode = useCallback((mode: SleepTimerMode) => {
-    setSleepTimerMode(mode);
-    setSleepPausedVisible(false);
-    if (mode === 'off' || mode === 'end') {
-      setSleepRemainingSec(null);
-      return;
-    }
-    const opt = SLEEP_TIMER_OPTIONS.find((o) => o.id === mode);
-    setSleepRemainingSec(opt?.minutes ? opt.minutes * 60 : null);
-  }, []);
+  const handleSelectSleepMode = useCallback(
+    (mode: SleepTimerMode) => {
+      setSleepTimerMode(mode);
+      setSleepPausedVisible(false);
+      if (mode === 'off') {
+        setSleepRemainingSec(null);
+        showToast('Sleep timer turned off.', 'info');
+        return;
+      }
+      if (mode === 'end') {
+        setSleepRemainingSec(null);
+        showToast('Sleep timer set for end of title.', 'info');
+        return;
+      }
+      const opt = SLEEP_TIMER_OPTIONS.find((o) => o.id === mode);
+      setSleepRemainingSec(opt?.minutes ? opt.minutes * 60 : null);
+      if (opt) showToast(`Sleep timer set for ${opt.label}.`, 'info');
+    },
+    [showToast]
+  );
 
   const handleAddBookmark = useCallback(
     async (note: string): Promise<boolean> => {
@@ -432,26 +507,34 @@ export function VideoPlayerModal({
         setBookmarks((prev) =>
           [...prev, res.bookmark].sort((a, b) => a.positionSec - b.positionSec)
         );
+        showToast('Scene bookmark saved.', 'success');
         return true;
       } catch (err) {
-        setBookmarkError(err instanceof ApiError ? err.message : 'Unable to save bookmark.');
+        const msg = err instanceof ApiError ? err.message : 'Unable to save bookmark.';
+        setBookmarkError(msg);
+        showToast(msg, 'error');
         return false;
       } finally {
         setSavingBookmark(false);
       }
     },
-    [currentTime, episode?.id, item.id]
+    [currentTime, episode?.id, item.id, showToast]
   );
 
-  const handleDeleteBookmark = useCallback(async (bookmarkId: string) => {
-    setBookmarkError('');
-    try {
-      await apiRequest(`/api/bookmarks/${encodeURIComponent(bookmarkId)}`, { method: 'DELETE' });
-      setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
-    } catch {
-      setBookmarkError('Unable to delete bookmark.');
-    }
-  }, []);
+  const handleDeleteBookmark = useCallback(
+    async (bookmarkId: string) => {
+      setBookmarkError('');
+      try {
+        await apiRequest(`/api/bookmarks/${encodeURIComponent(bookmarkId)}`, { method: 'DELETE' });
+        setBookmarks((prev) => prev.filter((b) => b.id !== bookmarkId));
+        showToast('Bookmark deleted.', 'info');
+      } catch {
+        setBookmarkError('Unable to delete bookmark.');
+        showToast('Unable to delete bookmark.', 'error');
+      }
+    },
+    [showToast]
+  );
 
   const anyMenuOpen = trackMenuOpen || chaptersMenuOpen || bookmarksMenuOpen || sleepMenuOpen || shortcutsOpen;
 
@@ -481,17 +564,19 @@ export function VideoPlayerModal({
       setShortcutsOpen(false);
       return;
     }
+    if (dailyLimitReached) return;
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
       setSleepPausedVisible(false);
+      lastProgressTickRef.current = Date.now();
       void vid.play();
     } else {
       vid.pause();
-      void persistProgress(vid.currentTime);
+      void persistProgress(vid.currentTime, true);
     }
     scheduleHideControls();
-  }, [anyMenuOpen, persistProgress, scheduleHideControls]);
+  }, [anyMenuOpen, dailyLimitReached, persistProgress, scheduleHideControls]);
 
   const seekTo = useCallback(
     (target: number) => {
@@ -511,6 +596,100 @@ export function VideoPlayerModal({
       seekTo(vid.currentTime + delta);
     },
     [seekTo]
+  );
+
+  const flashSeekHud = useCallback((side: 'left' | 'right', label: string) => {
+    setSeekHud({ side, label });
+    if (seekHudTimerRef.current !== null) window.clearTimeout(seekHudTimerRef.current);
+    seekHudTimerRef.current = window.setTimeout(() => {
+      setSeekHud(null);
+    }, 850);
+  }, []);
+
+  const handleStagePointerDown = useCallback(
+    (e: ReactPointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || anyMenuOpen || sleepPausedVisible || dailyLimitReached || streamError || !streamUrl) {
+        return;
+      }
+      if ((e.target as HTMLElement)?.closest('button')) return;
+      if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = window.setTimeout(() => {
+        const vid = videoRef.current;
+        if (!vid) return;
+        holdPreviousRateRef.current = vid.playbackRate;
+        vid.playbackRate = 2;
+        if (vid.paused) void vid.play();
+        setHoldSpeedActive(true);
+        suppressNextClickRef.current = true;
+        if (pendingTapRef.current?.timer) {
+          window.clearTimeout(pendingTapRef.current.timer);
+          pendingTapRef.current = null;
+        }
+      }, 320);
+    },
+    [anyMenuOpen, dailyLimitReached, sleepPausedVisible, streamError, streamUrl]
+  );
+
+  const endHoldSpeed = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (holdSpeedActive) {
+      if (videoRef.current) {
+        videoRef.current.playbackRate = holdPreviousRateRef.current || playbackRate;
+      }
+      setHoldSpeedActive(false);
+    }
+  }, [holdSpeedActive, playbackRate]);
+
+  const handleStageClick = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
+      if (anyMenuOpen) {
+        togglePlay();
+        return;
+      }
+      if (dailyLimitReached || sleepPausedVisible || streamError) return;
+      const stage = videoStageRef.current;
+      if (!stage) {
+        togglePlay();
+        return;
+      }
+      const rect = stage.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const zone: 'left' | 'right' | 'center' =
+        ratio < 0.35 ? 'left' : ratio > 0.65 ? 'right' : 'center';
+
+      const now = Date.now();
+      const prev = pendingTapRef.current;
+      if (prev && now - prev.time < 280 && prev.zone === zone && (zone === 'left' || zone === 'right')) {
+        if (prev.timer !== null) window.clearTimeout(prev.timer);
+        pendingTapRef.current = null;
+        const delta = zone === 'left' ? -10 : 10;
+        seekBy(delta);
+        flashSeekHud(zone, zone === 'left' ? '-10s' : '+10s');
+        return;
+      }
+
+      if (prev?.timer) {
+        window.clearTimeout(prev.timer);
+      }
+      if (zone === 'center') {
+        pendingTapRef.current = null;
+        togglePlay();
+        return;
+      }
+      const timer = window.setTimeout(() => {
+        pendingTapRef.current = null;
+        togglePlay();
+      }, 210);
+      pendingTapRef.current = { time: now, zone, timer };
+    },
+    [anyMenuOpen, dailyLimitReached, flashSeekHud, seekBy, sleepPausedVisible, streamError, togglePlay]
   );
 
   const handleSkipMarker = useCallback(() => {
@@ -709,7 +888,7 @@ export function VideoPlayerModal({
   useEffect(() => {
     const timer = window.setInterval(() => {
       const vid = videoRef.current;
-      if (vid && !vid.paused) void persistProgress(vid.currentTime);
+      if (vid && !vid.paused) void persistProgress(vid.currentTime, true);
     }, 4000);
     return () => window.clearInterval(timer);
   }, [persistProgress]);
@@ -862,10 +1041,15 @@ export function VideoPlayerModal({
 
       {/* Video Surface */}
       <div
+        ref={videoStageRef}
         className={`relative z-10 w-full h-full flex items-center justify-center ${
           ambientGlow && !isFullscreen ? 'p-4 sm:p-10 md:p-14' : ''
         }`}
-        onClick={togglePlay}
+        onPointerDown={handleStagePointerDown}
+        onPointerUp={endHoldSpeed}
+        onPointerCancel={endHoldSpeed}
+        onPointerLeave={endHoldSpeed}
+        onClick={handleStageClick}
       >
         {streamUrl ? (
           <div
@@ -887,7 +1071,7 @@ export function VideoPlayerModal({
               src={streamUrl}
               poster={posterUrl}
               playsInline
-              autoPlay
+              autoPlay={!dailyLimitReached}
               controlsList="nodownload"
               onContextMenu={(e) => e.preventDefault()}
               className="w-full h-full object-contain"
@@ -908,6 +1092,7 @@ export function VideoPlayerModal({
                 updateAmbientSample();
               }}
               onPlay={() => {
+                lastProgressTickRef.current = Date.now();
                 setPlaying(true);
                 setUpNextCountdown(null);
                 scheduleHideControls();
@@ -921,7 +1106,7 @@ export function VideoPlayerModal({
               onEnded={() => {
                 setPlaying(false);
                 setControlsVisible(true);
-                void persistProgress(duration);
+                void persistProgress(duration, true);
                 if (sleepTimerMode === 'end') {
                   setSleepTimerMode('off');
                   setSleepRemainingSec(null);
@@ -933,9 +1118,33 @@ export function VideoPlayerModal({
               onError={() => setStreamError('Stream license expired or unauthorized for this profile.')}
             />
           </div>
-        ) : !streamError ? (
+        ) : !streamError && !dailyLimitReached ? (
           <div className="text-xs text-[#9CA3AF]">Verifying stream license...</div>
         ) : null}
+
+        {/* Hold-to-2x Speed HUD */}
+        {holdSpeedActive && (
+          <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/80 border border-white/25 backdrop-blur-md text-xs font-semibold text-white inline-flex items-center gap-1.5 shadow-xl">
+            <Zap className="w-3.5 h-3.5 text-[#E50914] fill-current" />
+            <span className="font-mono-code tabular-nums">2x Speed</span>
+          </div>
+        )}
+
+        {/* Double-Tap ±10s Seek HUD */}
+        {seekHud && (
+          <div
+            className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-30 px-4 py-2.5 rounded-2xl bg-black/75 border border-white/20 backdrop-blur-md text-sm font-bold text-white inline-flex items-center gap-2 shadow-2xl ${
+              seekHud.side === 'left' ? 'left-10 sm:left-20' : 'right-10 sm:right-20'
+            }`}
+          >
+            {seekHud.side === 'left' ? (
+              <Rewind className="w-4 h-4 text-[#E50914]" />
+            ) : (
+              <FastForward className="w-4 h-4 text-[#E50914]" />
+            )}
+            <span className="font-mono-code tabular-nums">{seekHud.label}</span>
+          </div>
+        )}
 
         {/* Active Subtitle Caption Display (with user-customized size & background opacity) */}
         {activeSubtitleTrack && activeSubtitleCue && !streamError && (
@@ -971,7 +1180,31 @@ export function VideoPlayerModal({
           </div>
         )}
 
-        {streamError && (
+        {dailyLimitReached && (
+          <div
+            className="absolute inset-0 z-30 flex items-center justify-center bg-black/85 px-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="max-w-md bg-[#12141A] border border-[#E50914]/50 rounded-2xl p-6 text-center space-y-4 shadow-2xl">
+              <div className="w-11 h-11 rounded-full bg-[#E50914]/15 border border-[#E50914]/40 flex items-center justify-center mx-auto">
+                <Clock className="w-5 h-5 text-[#E50914]" />
+              </div>
+              <h3 className="font-display text-lg font-bold text-white">Daily Screen-Time Limit Reached</h3>
+              <p className="text-xs text-[#D1D5DB] leading-relaxed">
+                This profile has reached its daily screen-time limit{dailyLimitMinutes ? ` (${dailyLimitMinutes} minutes)` : ''}. Ask the primary household admin to extend or reset today&apos;s limit.
+              </p>
+              <button
+                type="button"
+                onClick={handleClose}
+                className="px-5 py-2.5 bg-[#E50914] hover:bg-[#C80812] text-white text-xs font-semibold rounded-lg transition-colors"
+              >
+                Return to Library
+              </button>
+            </div>
+          </div>
+        )}
+
+        {streamError && !dailyLimitReached && (
           <div className="absolute inset-0 flex items-center justify-center bg-black/85 px-6">
             <div className="max-w-md bg-[#12141A] border border-[#E50914]/40 rounded-xl p-6 text-center">
               <p className="text-sm text-[#FCA5A5] mb-4">{streamError}</p>

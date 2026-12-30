@@ -12,13 +12,23 @@ final class StreamController
             return ['ok' => false, 'status' => 403, 'error' => 'Active profile required.'];
         }
 
+        if (ProfileController::isDailyLimitReached($profile)) {
+            $limitMin = (int)($profile['daily_limit_minutes'] ?? 0);
+            return [
+                'ok' => false,
+                'status' => 403,
+                'error' => "Daily watch limit reached ({$limitMin} minutes). Ask your household admin to extend or reset today's timer.",
+                'daily_limit_reached' => true,
+            ];
+        }
+
         $media = self::findMedia($mediaId);
         if (!$media || !empty($media['is_upcoming']) || empty($media['media_filename'])) {
             return ['ok' => false, 'status' => 404, 'error' => 'Title not found or not yet released.'];
         }
 
-        if (!Security::isRatingAllowed($media['maturity_rating'], $profile['max_rating'])) {
-            return ['ok' => false, 'status' => 403, 'error' => 'Title exceeds profile maturity limit.'];
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title is restricted by this profile\'s parental controls.'];
         }
 
         $ticket = Security::createSignedStreamTicket(session_id(), $profileId, $mediaId, 120);
@@ -40,9 +50,14 @@ final class StreamController
             exit('Not found');
         }
 
-        if (!Security::isRatingAllowed($media['maturity_rating'], $profile['max_rating'])) {
+        if (ProfileController::isDailyLimitReached($profile)) {
             http_response_code(403);
-            exit('Maturity restriction');
+            exit('Daily screen-time limit reached');
+        }
+
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
+            http_response_code(403);
+            exit('Parental restriction');
         }
 
         if (!Security::verifySignedStreamTicket($ticket, session_id(), $profileId, $mediaId)) {
@@ -134,7 +149,13 @@ final class StreamController
         }
         $profile = ProfileController::getActiveProfile($userId, $profileId);
         $media = self::findMedia($mediaId);
-        if (!$profile || !$media || !empty($media['is_upcoming']) || !Security::isRatingAllowed($media['maturity_rating'], $profile['max_rating'])) {
+        if (
+            !$profile
+            || !$media
+            || !empty($media['is_upcoming'])
+            || ProfileController::isDailyLimitReached($profile)
+            || ProfileController::isMediaBlockedForProfile($profile, $media)
+        ) {
             http_response_code(403);
             exit('Forbidden');
         }

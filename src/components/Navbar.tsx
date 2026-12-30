@@ -208,6 +208,20 @@ export function Navbar({
   }, []);
 
   const isAdminProfile = activeProfile.isPrimary && !activeProfile.isKids;
+  const dailyLimitSec =
+    typeof activeProfile.dailyLimitMinutes === 'number' && activeProfile.dailyLimitMinutes > 0
+      ? activeProfile.dailyLimitMinutes * 60
+      : null;
+  const dailyRemainingSec =
+    dailyLimitSec !== null
+      ? Math.max(0, dailyLimitSec - (activeProfile.dailyWatchSeconds ?? 0))
+      : null;
+  const dailyRemainingLabel =
+    dailyRemainingSec === null
+      ? null
+      : dailyRemainingSec <= 0
+        ? 'Limit Reached'
+        : `${Math.max(1, Math.ceil(dailyRemainingSec / 60))}m left`;
 
   function openMenuWithIntent(key: MegaMenuKey) {
     if (hoverTimerRef.current !== null) {
@@ -499,6 +513,18 @@ export function Navbar({
               <span className="hidden sm:inline text-xs font-medium text-white max-w-[100px] truncate">
                 {activeProfile.name}
               </span>
+              {dailyRemainingLabel && (
+                <span
+                  title="Daily screen-time remaining"
+                  className={`hidden md:inline font-mono-code tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                    dailyRemainingSec === 0
+                      ? 'bg-[#E50914]/20 border-[#E50914]/50 text-[#FCA5A5]'
+                      : 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                  }`}
+                >
+                  {dailyRemainingLabel}
+                </span>
+              )}
               <ChevronDown className="w-3.5 h-3.5 text-[#9CA3AF]" />
             </button>
 
@@ -509,6 +535,11 @@ export function Navbar({
                   <div className="text-xs text-[#9CA3AF]">
                     {activeProfile.isKids ? `Kids Mode · Max ${activeProfile.maxRating}` : `Rated up to ${activeProfile.maxRating}`}
                   </div>
+                  {dailyRemainingLabel && (
+                    <div className="mt-1 text-[11px] font-mono-code text-amber-300">
+                      Screen time: {dailyRemainingLabel}
+                    </div>
+                  )}
                 </div>
 
                 <div className="md:hidden py-1 border-b border-white/10">

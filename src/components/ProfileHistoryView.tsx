@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Bookmark, CheckCircle2, Clock, Film, Play, Search, Trash2, X } from 'lucide-react';
+import { BarChart3, Bookmark, CheckCircle2, Clock, Film, Play, Search, Shield, Trash2, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
 import type {
   AccountInfo,
@@ -8,12 +8,14 @@ import type {
   EpisodeItem,
   MediaBookmarkItem,
   MediaItem,
+  ProfileStatsResponse,
   UserProfile,
   WatchHistoryEntry,
 } from '../types';
 import { ConfirmDialog } from './admin/adminUtils';
 import { formatTime } from './player/playerTypes';
 import { AVATAR_KEYS, ProfileAvatar } from './ProfileAvatar';
+import { useToast } from './ToastContainer';
 
 type HistoryFilter = 'all' | 'in_progress' | 'completed' | 'movie' | 'show';
 
@@ -49,6 +51,19 @@ function formatWatchedAt(ts: number): string {
   });
 }
 
+function formatTotalWatchTime(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0m';
+  const totalMin = Math.floor(seconds / 60);
+  const remSec = Math.floor(seconds % 60);
+  if (totalMin === 0) return `${remSec}s`;
+  if (totalMin >= 60) {
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  return `${totalMin}m`;
+}
+
 function entryKey(entry: WatchHistoryEntry): string {
   return `${entry.mediaId}::${entry.episodeId ?? ''}`;
 }
@@ -79,8 +94,11 @@ export function ProfileHistoryView({
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
 
+  const { showToast } = useToast();
   const [bookmarks, setBookmarks] = useState<MediaBookmarkItem[]>([]);
   const [loadingBookmarks, setLoadingBookmarks] = useState(true);
+  const [stats, setStats] = useState<ProfileStatsResponse | null>(null);
+  const [loadingStats, setLoadingStats] = useState(true);
 
   useEffect(() => {
     setName(activeProfile.name);
@@ -113,10 +131,23 @@ export function ProfileHistoryView({
     }
   }, []);
 
+  const loadStats = useCallback(async () => {
+    setLoadingStats(true);
+    try {
+      const data = await apiRequest<ProfileStatsResponse>('/api/account/profile/stats');
+      setStats(data);
+    } catch {
+      setStats(null);
+    } finally {
+      setLoadingStats(false);
+    }
+  }, []);
+
   useEffect(() => {
     void loadHistory();
     void loadBookmarks();
-  }, [loadBookmarks, loadHistory]);
+    void loadStats();
+  }, [activeProfile.id, loadBookmarks, loadHistory, loadStats]);
 
   async function handleSaveProfile(e: FormEvent) {
     e.preventDefault();
@@ -138,8 +169,11 @@ export function ProfileHistoryView({
       );
       onProfileUpdated(res.activeProfile, res.account);
       setSaveMessage('Profile details updated.');
+      showToast('Profile settings saved.', 'success');
     } catch (err) {
-      setSaveError(err instanceof ApiError ? err.message : 'Unable to update profile.');
+      const msg = err instanceof ApiError ? err.message : 'Unable to update profile.';
+      setSaveError(msg);
+      showToast(msg, 'error');
     } finally {
       setSaving(false);
     }
@@ -151,8 +185,10 @@ export function ProfileHistoryView({
       await apiRequest(`/api/history/${encodeURIComponent(entry.mediaId)}${query}`, { method: 'DELETE' });
       const target = entryKey(entry);
       setHistory((prev) => prev.filter((h) => entryKey(h) !== target));
-    } catch {
-      // Ignore transient errors
+      void loadStats();
+      showToast(`Removed "${entry.title}" from watch history.`, 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Unable to remove history entry.', 'error');
     }
   }
 
@@ -163,8 +199,10 @@ export function ProfileHistoryView({
       setHistory([]);
       setConfirmClearAll(false);
       onHistoryCleared?.();
-    } catch {
-      // Ignore transient errors
+      void loadStats();
+      showToast('Watch history cleared.', 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Unable to clear watch history.', 'error');
     } finally {
       setClearingAll(false);
     }
@@ -174,8 +212,10 @@ export function ProfileHistoryView({
     try {
       await apiRequest(`/api/bookmarks/${encodeURIComponent(id)}`, { method: 'DELETE' });
       setBookmarks((prev) => prev.filter((b) => b.id !== id));
-    } catch {
-      // Ignore transient errors
+      void loadStats();
+      showToast('Bookmark deleted.', 'info');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Unable to delete bookmark.', 'error');
     }
   }
 
@@ -263,6 +303,126 @@ export function ProfileHistoryView({
           Rating Cap: <span className="text-white font-medium">{activeProfile.maxRating}</span>
         </div>
       </div>
+
+      {/* Viewing Stats & Top Genres */}
+      <section className="bg-[#12141A] border border-white/10 rounded-2xl p-6 space-y-5" aria-label="Viewing stats and top genres">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <BarChart3 className="w-4 h-4 text-[#E50914]" />
+            <h2 className="font-display text-lg font-semibold text-white">
+              Viewing Stats &amp; Top Genres
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[#9CA3AF]">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#08090B] border border-white/10">
+              <Shield className="w-3.5 h-3.5 text-[#E50914]" />
+              <span>Cap {activeProfile.maxRating}</span>
+              {(activeProfile.blockedGenres?.length ?? 0) > 0 && (
+                <span>· {activeProfile.blockedGenres!.length} genre(s) hidden</span>
+              )}
+              {(activeProfile.blockedMediaIds?.length ?? 0) > 0 && (
+                <span>· {activeProfile.blockedMediaIds!.length} title(s) blocked</span>
+              )}
+              {activeProfile.isKids && activeProfile.kidsExitPinRequired && (
+                <span>· Kids Lock PIN ON</span>
+              )}
+            </span>
+          </div>
+        </div>
+
+        {loadingStats ? (
+          <div className="py-4 text-xs text-[#9CA3AF]">Calculating profile viewing stats...</div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-xl bg-[#08090B] border border-white/10">
+                <div className="text-[11px] text-[#9CA3AF]">Total Watch Time</div>
+                <div className="font-display text-xl font-bold text-white mt-1 tabular-nums">
+                  {formatTotalWatchTime(stats?.totalWatchSeconds ?? 0)}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#08090B] border border-white/10">
+                <div className="text-[11px] text-[#9CA3AF]">Titles Watched</div>
+                <div className="font-display text-xl font-bold text-white mt-1 tabular-nums">
+                  {stats?.totalWatched ?? 0}
+                  <span className="text-xs font-normal text-[#9CA3AF] ml-1.5">
+                    ({stats?.completedCount ?? 0} done)
+                  </span>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#08090B] border border-white/10">
+                <div className="text-[11px] text-[#9CA3AF]">Bookmarks &amp; Ratings</div>
+                <div className="font-display text-xl font-bold text-white mt-1 tabular-nums">
+                  {stats?.bookmarksCount ?? bookmarks.length}
+                  <span className="text-xs font-normal text-[#9CA3AF] ml-1.5">
+                    / {stats?.ratingsCount ?? 0}★
+                  </span>
+                </div>
+              </div>
+              <div className="p-3.5 rounded-xl bg-[#08090B] border border-white/10">
+                <div className="text-[11px] text-[#9CA3AF]">Daily Screen Time</div>
+                {stats?.dailyLimitMinutes ? (
+                  <>
+                    <div className="font-display text-xl font-bold text-white mt-1 tabular-nums">
+                      {formatTotalWatchTime(stats.dailyWatchSeconds)}
+                      <span className="text-xs font-normal text-[#9CA3AF]">
+                        /{stats.dailyLimitMinutes}m
+                      </span>
+                    </div>
+                    <div className="mt-1.5 h-1 w-full rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-[#E50914]"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((stats.dailyWatchSeconds / (stats.dailyLimitMinutes * 60)) * 100)
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="font-display text-xl font-bold text-white mt-1">Unlimited</div>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 p-4 rounded-xl bg-[#08090B] border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-white">Top Genres</span>
+                <span className="text-[#9CA3AF]">
+                  {stats?.topGenres?.length ? 'By watch activity' : 'No genre history yet'}
+                </span>
+              </div>
+              {stats?.topGenres && stats.topGenres.length > 0 ? (
+                <div className="space-y-2">
+                  {stats.topGenres.map((g) => (
+                    <div key={g.genre} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#E5E7EB] font-medium">{g.genre}</span>
+                        <span className="font-mono-code tabular-nums text-[11px] text-[#9CA3AF]">
+                          {g.titlesCount} {g.titlesCount === 1 ? 'title' : 'titles'} ·{' '}
+                          {formatTotalWatchTime(g.watchSeconds)} ({g.sharePercent}%)
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          className="h-full bg-[#E50914] rounded-full"
+                          style={{ width: `${Math.min(100, g.sharePercent)}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#9CA3AF]">
+                  Watch a film or episode to unlock your top genre breakdown.
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Basic Profile Info Form */}

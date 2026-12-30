@@ -29,6 +29,15 @@ export interface ProfileRecord {
   pinLockedUntil: number;
   isPrimary: boolean;
   defaultSubtitleCode?: string | null;
+  blockedGenres?: string[];
+  blockedMediaIds?: string[];
+  dailyLimitMinutes?: number | null;
+  dailyWatchSeconds?: number;
+  dailyWatchDate?: string;
+  kidsExitPinRequired?: boolean;
+  kidsExitPinHash?: string | null;
+  failedKidsExitPinAttempts?: number;
+  kidsExitPinLockedUntil?: number;
   createdAt: number;
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { BarChart3, Film, Flag, History, LifeBuoy } from 'lucide-react';
+import { BarChart3, Film, Flag, History, LifeBuoy, Shield } from 'lucide-react';
 import { ApiError, apiRequest, apiUploadBinary } from '../lib/api';
 import type {
   AdminAnalyticsResponse,
@@ -17,10 +17,12 @@ import type {
   ReleaseStatus,
   UserIssueItem,
   UserIssuesResponse,
+  UserProfile,
 } from '../types';
 import { AdminActivityTab, type ActivityFilterAction } from './admin/AdminActivityTab';
 import { AdminAnalyticsTab } from './admin/AdminAnalyticsTab';
 import { AdminExportBar } from './admin/AdminExportBar';
+import { AdminParentalTab } from './admin/AdminParentalTab';
 import {
   AdminIssuesTab,
   type IssueCountsSummary,
@@ -37,6 +39,8 @@ import {
 } from './admin/adminUtils';
 
 interface AdminStudioViewProps {
+  profiles?: UserProfile[];
+  onProfilesUpdated?: (profiles: UserProfile[]) => void;
   onCatalogChanged: () => Promise<void>;
   onPlayMedia: (item: MediaItem) => void;
   openIssuesNonce?: number;
@@ -44,7 +48,7 @@ interface AdminStudioViewProps {
   onIssueCountsChanged?: (counts: IssueCountsSummary) => void;
 }
 
-type AdminTab = 'library' | 'analytics' | 'moderation' | 'issues' | 'activity';
+type AdminTab = 'library' | 'analytics' | 'moderation' | 'issues' | 'parental' | 'activity';
 
 const EMPTY_ACTIVITY_COUNTS: MediaActivityCounts = {
   all: 0,
@@ -57,6 +61,8 @@ const EMPTY_ACTIVITY_COUNTS: MediaActivityCounts = {
 };
 
 export function AdminStudioView({
+  profiles = [],
+  onProfilesUpdated,
   onCatalogChanged,
   onPlayMedia,
   openIssuesNonce = 0,
@@ -618,7 +624,9 @@ export function AdminStudioView({
                   ? 'Comment Moderation & Safety'
                   : activeTab === 'issues'
                     ? 'Resolve Viewer Issues & Feedback'
-                    : 'Library Activity Log'}
+                    : activeTab === 'parental'
+                      ? 'Household Parental Controls & Limits'
+                      : 'Library Activity Log'}
           </h1>
           <p className="text-sm text-[#9CA3AF]">
             {activeTab === 'library'
@@ -629,7 +637,9 @@ export function AdminStudioView({
                   ? 'Review household comments and flagged posts across the catalog. Every deletion is confirmed and recorded in the Activity Log.'
                   : activeTab === 'issues'
                     ? 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'
-                    : 'Audit every metadata update, cover image swap, video upload, episode change, comment moderation, publication, and deletion.'}
+                    : activeTab === 'parental'
+                      ? 'Configure per-profile rating limits, blocked genres or titles, daily screen-time quotas, and Kids Exit PIN locks.'
+                      : 'Audit every metadata update, cover image swap, video upload, episode change, comment moderation, publication, and deletion.'}
           </p>
         </div>
 
@@ -749,6 +759,20 @@ export function AdminStudioView({
                   ({issueCounts.total})
                 </span>
               )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'parental'}
+              onClick={() => setActiveTab('parental')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'parental'
+                  ? 'bg-white text-[#08090B]'
+                  : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Parental Controls</span>
             </button>
             <button
               type="button"
@@ -930,6 +954,21 @@ export function AdminStudioView({
           }
           onUpdateIssue={handleUpdateIssue}
           onDeleteIssue={handleDeleteIssue}
+        />
+      ) : activeTab === 'parental' ? (
+        <AdminParentalTab
+          profiles={profiles}
+          allMedia={overview?.items ?? []}
+          onProfilesUpdated={(updated) => onProfilesUpdated?.(updated)}
+          onCatalogChanged={onCatalogChanged}
+          onSuccess={(msg) => {
+            setError('');
+            setSuccess(msg);
+          }}
+          onError={(msg) => {
+            setSuccess('');
+            setError(msg);
+          }}
         />
       ) : activeTab === 'activity' ? (
         <AdminActivityTab

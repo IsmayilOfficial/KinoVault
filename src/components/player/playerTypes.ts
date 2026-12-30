@@ -45,6 +45,8 @@ export const SLEEP_TIMER_OPTIONS: { id: SleepTimerMode; label: string; minutes?:
 
 export const SHORTCUT_ITEMS: { keys: string[]; label: string }[] = [
   { keys: ['Space', 'K'], label: 'Play or pause playback' },
+  { keys: ['Hold'], label: 'Hold video for 2x playback speed' },
+  { keys: ['2x Tap L/R'], label: 'Double-tap left or right to seek ±10s' },
   { keys: ['←', '→'], label: 'Seek backward / forward 5s' },
   { keys: ['↑', '↓'], label: 'Adjust volume by 10%' },
   { keys: ['[', ']'], label: 'Decrease / increase speed' },

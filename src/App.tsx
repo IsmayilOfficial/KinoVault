@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Lock, Shuffle, Sparkles, X } from 'lucide-react';
 import { AdminStudioView } from './components/AdminStudioView';
 import { AuthGate } from './components/AuthGate';
 import { type SavedBrowseFilter } from './components/BrowseSavedBar';
@@ -15,8 +16,9 @@ import { ProfileHistoryView } from './components/ProfileHistoryView';
 import { SecurityCenterView } from './components/SecurityCenterView';
 import { SupportIssuesModal } from './components/SupportIssuesModal';
 import { TitleDetailModal } from './components/TitleDetailModal';
+import { useToast } from './components/ToastContainer';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
-import { apiRequest, setCsrfToken, setSessionToken } from './lib/api';
+import { ApiError, apiRequest, setCsrfToken, setSessionToken } from './lib/api';
 import type {
   AccountInfo,
   AuthStateResponse,
@@ -35,7 +37,48 @@ import type {
   UserProfile,
 } from './types';
 
+interface MoodPreset {
+  id: string;
+  label: string;
+  tagline: string;
+  genres: string[];
+}
+
+const MOOD_COLLECTIONS: MoodPreset[] = [
+  {
+    id: 'noir',
+    label: 'Late Night Noir',
+    tagline: 'Shadowy investigations, moral tension & slow-burn suspense',
+    genres: ['Thriller & Noir'],
+  },
+  {
+    id: 'cosmic',
+    label: 'Cosmic Tension',
+    tagline: 'Orbital mysteries, speculative futures & high-concept sci-fi',
+    genres: ['Sci-Fi'],
+  },
+  {
+    id: 'family',
+    label: 'Family Matinee',
+    tagline: 'Heartfelt animated worlds & stories the whole household shares',
+    genres: ['Family', 'Animation'],
+  },
+  {
+    id: 'docs',
+    label: 'True Worlds',
+    tagline: 'Expeditions, deep-sea frontiers & real-world cinema',
+    genres: ['Documentary'],
+  },
+  {
+    id: 'drama',
+    label: 'Prestige Drama',
+    tagline: 'Character-driven cinema & acclaimed limited arcs',
+    genres: ['Drama'],
+  },
+];
+
 export default function App() {
+  const { showToast } = useToast();
   const [booting, setBooting] = useState(true);
   const [account, setAccount] = useState<AccountInfo | null>(null);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
@@ -108,6 +151,11 @@ export default function App() {
   const [selectedBrowseIndex, setSelectedBrowseIndex] = useState<number | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [savedFilters, setSavedFilters] = useState<SavedBrowseFilter[]>([]);
+  const [activeMoodId, setActiveMoodId] = useState<string>('noir');
+  const [kidsExitModalOpen, setKidsExitModalOpen] = useState(false);
+  const [kidsExitPinInput, setKidsExitPinInput] = useState('');
+  const [kidsExitPinError, setKidsExitPinError] = useState('');
+  const [kidsExitUnlocking, setKidsExitUnlocking] = useState(false);
 
   const browseGridRef = useRef<HTMLDivElement>(null);
   const browseSearchInputRef = useRef<HTMLInputElement>(null);
@@ -533,12 +581,22 @@ export default function App() {
     setSection('home');
   }
 
-  async function handleSwitchProfile() {
+  async function completeSwitchProfileLock(kidsExitPin?: string) {
     try {
-      await apiRequest('/api/profiles/lock', { method: 'POST' });
-    } catch {
-      // Fallback
+      await apiRequest('/api/profiles/lock', {
+        method: 'POST',
+        body: kidsExitPin ? { kidsExitPin } : {},
+      });
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 403 || err.status === 429)) {
+        setKidsExitPinError(err.message);
+        setKidsExitModalOpen(true);
+        return false;
+      }
     }
+    setKidsExitModalOpen(false);
+    setKidsExitPinInput('');
+    setKidsExitPinError('');
     setActiveProfile(null);
     setPlayingItem(null);
     setPlayingEpisode(null);
@@ -552,6 +610,36 @@ export default function App() {
     setCollections([]);
     setNotificationsData({ notifications: [], unreadCount: 0, remindersCount: 0, lastReadAt: 0 });
     resetBrowseFilters(false);
+    return true;
+  }
+
+  async function handleSwitchProfile() {
+    if (activeProfile?.isKids && activeProfile.kidsExitPinRequired) {
+      setKidsExitPinInput('');
+      setKidsExitPinError('');
+      setKidsExitModalOpen(true);
+      return;
+    }
+    await completeSwitchProfileLock();
+  }
+
+  async function handleSubmitKidsExitPin(e: FormEvent) {
+    e.preventDefault();
+    const cleaned = kidsExitPinInput.trim();
+    if (!/^\d{4,6}$/.test(cleaned)) {
+      setKidsExitPinError('Enter the 4–6 digit parent PIN.');
+      return;
+    }
+    setKidsExitUnlocking(true);
+    setKidsExitPinError('');
+    try {
+      const ok = await completeSwitchProfileLock(cleaned);
+      if (ok) {
+        showToast('Kids Lock unlocked.', 'info');
+      }
+    } finally {
+      setKidsExitUnlocking(false);
+    }
   }
 
   async function handleToggleReminder(item: MediaItem) {
@@ -572,20 +660,31 @@ export default function App() {
       );
       applyReminder(res.reminderSet);
       void loadNotifications();
-    } catch {
+      showToast(
+        res.reminderSet ? `Reminder set for "${item.title}".` : `Removed reminder for "${item.title}".`,
+        res.reminderSet ? 'success' : 'info'
+      );
+    } catch (err) {
       applyReminder(!nextReminder);
+      showToast(err instanceof ApiError ? err.message : 'Unable to update reminder.', 'error');
     }
   }
 
   const handleCreateCollection = useCallback(
     async (payload: { title: string; description: string; isShared: boolean; pinToHome: boolean }) => {
-      const res = await apiRequest<{ collection: CollectionItem }>('/api/collections', {
-        method: 'POST',
-        body: payload,
-      });
-      setCollections((prev) => [res.collection, ...prev]);
+      try {
+        const res = await apiRequest<{ collection: CollectionItem }>('/api/collections', {
+          method: 'POST',
+          body: payload,
+        });
+        setCollections((prev) => [res.collection, ...prev]);
+        showToast(`Created collection "${res.collection.title}".`, 'success');
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : 'Unable to create collection.', 'error');
+        throw err;
+      }
     },
-    []
+    [showToast]
   );
 
   const handleUpdateCollection = useCallback(
@@ -599,27 +698,54 @@ export default function App() {
         mediaIds?: string[];
       }
     ) => {
-      const res = await apiRequest<{ collection: CollectionItem }>(
-        `/api/collections/${encodeURIComponent(collectionId)}`,
-        { method: 'PATCH', body: payload }
-      );
-      setCollections((prev) => prev.map((c) => (c.id === collectionId ? res.collection : c)));
+      try {
+        const res = await apiRequest<{ collection: CollectionItem }>(
+          `/api/collections/${encodeURIComponent(collectionId)}`,
+          { method: 'PATCH', body: payload }
+        );
+        setCollections((prev) => prev.map((c) => (c.id === collectionId ? res.collection : c)));
+        showToast(`Updated "${res.collection.title}".`, 'success');
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : 'Unable to update collection.', 'error');
+        throw err;
+      }
     },
-    []
+    [showToast]
   );
 
-  const handleDeleteCollection = useCallback(async (collectionId: string) => {
-    await apiRequest(`/api/collections/${encodeURIComponent(collectionId)}`, { method: 'DELETE' });
-    setCollections((prev) => prev.filter((c) => c.id !== collectionId));
-  }, []);
+  const handleDeleteCollection = useCallback(
+    async (collectionId: string) => {
+      try {
+        await apiRequest(`/api/collections/${encodeURIComponent(collectionId)}`, { method: 'DELETE' });
+        setCollections((prev) => prev.filter((c) => c.id !== collectionId));
+        showToast('Collection deleted.', 'info');
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : 'Unable to delete collection.', 'error');
+        throw err;
+      }
+    },
+    [showToast]
+  );
 
-  const handleToggleCollectionItem = useCallback(async (collectionId: string, mediaId: string) => {
-    const res = await apiRequest<{ collection: CollectionItem; added: boolean }>(
-      `/api/collections/${encodeURIComponent(collectionId)}/items`,
-      { method: 'POST', body: { mediaId } }
-    );
-    setCollections((prev) => prev.map((c) => (c.id === collectionId ? res.collection : c)));
-  }, []);
+  const handleToggleCollectionItem = useCallback(
+    async (collectionId: string, mediaId: string) => {
+      try {
+        const res = await apiRequest<{ collection: CollectionItem; added: boolean }>(
+          `/api/collections/${encodeURIComponent(collectionId)}/items`,
+          { method: 'POST', body: { mediaId } }
+        );
+        setCollections((prev) => prev.map((c) => (c.id === collectionId ? res.collection : c)));
+        showToast(
+          res.added ? `Added to "${res.collection.title}".` : `Removed from "${res.collection.title}".`,
+          res.added ? 'success' : 'info'
+        );
+      } catch (err) {
+        showToast(err instanceof ApiError ? err.message : 'Unable to update collection.', 'error');
+        throw err;
+      }
+    },
+    [showToast]
+  );
 
   const handleMarkNotificationsRead = useCallback(async () => {
     try {
@@ -655,8 +781,12 @@ export default function App() {
       setUpcomingItems(updateList);
       setBrowseItems(updateList);
       setDetailItem((prev) => (prev && prev.id === item.id ? { ...prev, inWatchlist: res.inWatchlist } : prev));
-    } catch {
-      // No-op
+      showToast(
+        res.inWatchlist ? `Added "${item.title}" to My List.` : `Removed "${item.title}" from My List.`,
+        res.inWatchlist ? 'success' : 'info'
+      );
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Unable to update My List.', 'error');
     }
   }
 
@@ -677,10 +807,21 @@ export default function App() {
         method: 'POST',
       });
       applyFavorite(res.isFavorite);
-    } catch {
+      showToast(
+        res.isFavorite ? `Favorited "${item.title}".` : `Removed "${item.title}" from Favorites.`,
+        res.isFavorite ? 'success' : 'info'
+      );
+    } catch (err) {
       applyFavorite(!nextFavorite);
+      showToast(err instanceof ApiError ? err.message : 'Unable to update Favorites.', 'error');
     }
   }
+
+  const isProfileDailyLimitReached = Boolean(
+    activeProfile?.dailyLimitMinutes &&
+      activeProfile.dailyLimitMinutes > 0 &&
+      (activeProfile.dailyWatchSeconds ?? 0) >= activeProfile.dailyLimitMinutes * 60
+  );
 
   const handlePlayMedia = useCallback(
     (
@@ -689,6 +830,13 @@ export default function App() {
       allEpisodes?: EpisodeItem[],
       initialPositionSeconds?: number | null
     ) => {
+      if (isProfileDailyLimitReached) {
+        showToast(
+          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
+          'error'
+        );
+        return;
+      }
       setPlayingItem(item);
       setPlayingEpisode(episode ?? null);
       setPlayingInitialPos(
@@ -713,7 +861,7 @@ export default function App() {
         }
       }
     },
-    []
+    [activeProfile?.name, isProfileDailyLimitReached, showToast]
   );
 
   function handleProgressUpdated(
@@ -889,7 +1037,7 @@ export default function App() {
         if (selectedItem.isUpcoming) {
           setDetailItem(selectedItem);
         } else {
-          setPlayingItem(selectedItem);
+          handlePlayMedia(selectedItem);
         }
         return;
       }
@@ -974,6 +1122,45 @@ export default function App() {
       (item) => item.genres.includes('Documentary') || item.genres.includes('Family')
     );
   }, [catalog]);
+
+  const availableMoodRows = useMemo(() => {
+    return MOOD_COLLECTIONS.map((preset) => ({
+      ...preset,
+      items: catalog.filter(
+        (item) =>
+          !item.isUpcoming && item.genres.some((g) => preset.genres.includes(g))
+      ),
+    })).filter((entry) => entry.items.length > 0);
+  }, [catalog]);
+
+  const selectedMoodRow = useMemo(() => {
+    return availableMoodRows.find((m) => m.id === activeMoodId) ?? availableMoodRows[0] ?? null;
+  }, [activeMoodId, availableMoodRows]);
+
+  const handleSurpriseMe = useCallback(
+    (poolOverride?: MediaItem[]) => {
+      if (isProfileDailyLimitReached) {
+        showToast(
+          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
+          'error'
+        );
+        return;
+      }
+      const source = (poolOverride ?? catalog).filter((item) => !item.isUpcoming);
+      if (source.length === 0) {
+        showToast('No playable titles match your current profile settings.', 'info');
+        return;
+      }
+      const avoidId = playingItem?.id ?? heroItems[0]?.id;
+      const filtered = source.length > 1 && avoidId ? source.filter((m) => m.id !== avoidId) : source;
+      const pool = filtered.length > 0 ? filtered : source;
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      if (!pick) return;
+      showToast(`Surprise play: ${pick.title}`, 'info');
+      handlePlayMedia(pick);
+    },
+    [activeProfile?.name, catalog, handlePlayMedia, heroItems, isProfileDailyLimitReached, playingItem?.id, showToast]
+  );
 
   const nextEpisode = useMemo(() => {
     if (!playingEpisode || playingEpisodes.length === 0) return null;
@@ -1070,6 +1257,14 @@ export default function App() {
       <main className="flex-1">
         {section === 'admin' && isPrimaryAdmin ? (
           <AdminStudioView
+            profiles={profiles}
+            onProfilesUpdated={(updatedProfiles) => {
+              setProfiles(updatedProfiles);
+              if (activeProfile) {
+                const refreshed = updatedProfiles.find((p) => p.id === activeProfile.id);
+                if (refreshed) setActiveProfile(refreshed);
+              }
+            }}
             onCatalogChanged={loadCatalog}
             onPlayMedia={(item) => handlePlayMedia(item)}
             openIssuesNonce={adminIssuesNonce}
@@ -1210,9 +1405,10 @@ export default function App() {
             {heroItems.length > 0 && (
               <HeroBanner
                 items={heroItems}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
+                onSurpriseMe={() => handleSurpriseMe()}
               />
             )}
 
@@ -1233,12 +1429,62 @@ export default function App() {
               ))}
             </div>
 
+            {availableMoodRows.length > 0 && selectedMoodRow && (
+              <section className="mb-6" aria-label="Curated mood and vibe collections">
+                <div className="max-w-[1440px] mx-auto px-6 sm:px-10 mb-2 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider text-[#E50914] mr-1">
+                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                      Mood &amp; Vibe
+                    </span>
+                    {availableMoodRows.map((mood) => {
+                      const active = mood.id === selectedMoodRow.id;
+                      return (
+                        <button
+                          key={mood.id}
+                          type="button"
+                          onClick={() => setActiveMoodId(mood.id)}
+                          aria-pressed={active}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-[#E50914] border-[#E50914] text-white'
+                              : 'bg-[#12141A] border-white/10 text-[#D1D5DB] hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          {mood.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleSurpriseMe(selectedMoodRow.items)}
+                    className="px-3 py-1.5 rounded-lg bg-[#12141A] hover:bg-[#1D2029] border border-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Shuffle className="w-3.5 h-3.5 text-[#E50914]" />
+                    <span>Shuffle {selectedMoodRow.label}</span>
+                  </button>
+                </div>
+
+                <CinemaRow
+                  title={selectedMoodRow.label}
+                  subtitle={selectedMoodRow.tagline}
+                  items={selectedMoodRow.items}
+                  onPlay={(item) => handlePlayMedia(item)}
+                  onMoreInfo={setDetailItem}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onToggleFavorite={handleToggleFavorite}
+                  maxRating={activeProfile.maxRating}
+                />
+              </section>
+            )}
+
             <div className="space-y-4">
               <CinemaRow
                 title="Continue Watching"
                 subtitle={`Resume where ${activeProfile.name} left off`}
                 items={continueWatching}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1276,7 +1522,7 @@ export default function App() {
                 title="Popular"
                 subtitle="Most-watched films and series across the vault"
                 items={popularItems}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1287,7 +1533,7 @@ export default function App() {
                 title="Trending in Your Household"
                 items={trendingItems}
                 showRanks
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1297,7 +1543,7 @@ export default function App() {
               <CinemaRow
                 title="My List"
                 items={myListItems}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1307,7 +1553,7 @@ export default function App() {
               <CinemaRow
                 title="Feature Films"
                 items={moviesRow}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1317,7 +1563,7 @@ export default function App() {
               <CinemaRow
                 title="Series & Limited Shows"
                 items={showsRow}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1327,7 +1573,7 @@ export default function App() {
               <CinemaRow
                 title="Documentary & Family Cinema"
                 items={docFamilyItems}
-                onPlay={setPlayingItem}
+                onPlay={(item) => handlePlayMedia(item)}
                 onMoreInfo={setDetailItem}
                 onToggleWatchlist={handleToggleWatchlist}
                 onToggleFavorite={handleToggleFavorite}
@@ -1379,6 +1625,8 @@ export default function App() {
           nextItem={nextUpItem}
           profileId={activeProfile.id}
           defaultSubtitleCode={activeProfile.defaultSubtitleCode ?? null}
+          dailyLimitMinutes={activeProfile.dailyLimitMinutes ?? null}
+          dailyWatchSeconds={activeProfile.dailyWatchSeconds ?? 0}
           initialPositionSeconds={playingInitialPos}
           onClose={() => {
             setPlayingItem(null);
@@ -1387,6 +1635,28 @@ export default function App() {
             setPlayingInitialPos(null);
           }}
           onProgressUpdated={handleProgressUpdated}
+          onDailyUsageUpdated={(usage) => {
+            setActiveProfile((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    dailyWatchSeconds: usage.dailyWatchSeconds,
+                    dailyLimitMinutes: usage.dailyLimitMinutes,
+                  }
+                : prev
+            );
+            setProfiles((prev) =>
+              prev.map((p) =>
+                p.id === activeProfile.id
+                  ? {
+                      ...p,
+                      dailyWatchSeconds: usage.dailyWatchSeconds,
+                      dailyLimitMinutes: usage.dailyLimitMinutes,
+                    }
+                  : p
+              )
+            );
+          }}
           onPlayNext={(next) => handlePlayMedia(next)}
           onPlayEpisode={(item, ep) => handlePlayMedia(item, ep, playingEpisodes)}
           onReportIssue={(item) => {
@@ -1397,6 +1667,85 @@ export default function App() {
             setSupportModalState({ open: true, preselectedMedia: item });
           }}
         />
+      )}
+
+      {kidsExitModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 px-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Kids Lock exit verification"
+        >
+          <form
+            onSubmit={handleSubmitKidsExitPin}
+            className="w-full max-w-sm bg-[#12141A] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/35 flex items-center justify-center">
+                  <Lock className="w-4 h-4 text-sky-300" />
+                </div>
+                <div>
+                  <h2 className="font-display text-base font-bold text-white">Kids Lock Enabled</h2>
+                  <p className="text-xs text-[#9CA3AF]">Enter parent PIN to leave {activeProfile.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!kidsExitUnlocking) setKidsExitModalOpen(false);
+                }}
+                aria-label="Cancel profile switch"
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {kidsExitPinError && (
+              <div role="alert" className="px-3 py-2 rounded-lg bg-[#E50914]/15 border border-[#E50914]/45 text-xs text-[#FCA5A5]">
+                {kidsExitPinError}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="kids-exit-unlock-pin" className="block text-xs font-medium text-[#D1D5DB] mb-1.5">
+                4–6 Digit Parent PIN
+              </label>
+              <input
+                id="kids-exit-unlock-pin"
+                type="password"
+                inputMode="numeric"
+                pattern="\d{4,6}"
+                maxLength={6}
+                autoFocus
+                required
+                value={kidsExitPinInput}
+                onChange={(e) => setKidsExitPinInput(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="••••"
+                className="w-full px-3.5 py-2.5 bg-[#08090B] border border-white/15 rounded-lg text-sm font-mono-code tracking-widest text-white focus:outline-none focus:border-[#E50914]"
+              />
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={kidsExitUnlocking}
+                onClick={() => setKidsExitModalOpen(false)}
+                className="flex-1 py-2.5 rounded-lg bg-[#08090B] hover:bg-white/10 border border-white/15 text-xs font-medium text-[#D1D5DB] hover:text-white transition-colors"
+              >
+                Stay in Kids Mode
+              </button>
+              <button
+                type="submit"
+                disabled={kidsExitUnlocking}
+                className="flex-1 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] disabled:opacity-50 text-xs font-semibold text-white transition-colors"
+              >
+                {kidsExitUnlocking ? 'Unlocking...' : 'Unlock & Switch'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       <SupportIssuesModal
