@@ -108,6 +108,10 @@ export interface MediaItem {
   isCustom?: boolean;
   averageRating?: number | null;
   ratingCount?: number;
+  episodeCount?: number;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  recapEndSec?: number | null;
 }
 
 export interface CatalogResponse {
@@ -177,6 +181,10 @@ export interface WatchHistoryEntry {
   durationSeconds: number;
   completed: boolean;
   watchedAt: number;
+  episodeId?: string | null;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
+  episodeTitle?: string | null;
 }
 
 export interface StreamTicketResponse {
@@ -287,6 +295,33 @@ export interface MediaCommentsResponse {
   rating: MediaRatingSummary;
 }
 
+export interface EpisodeItem {
+  id: string;
+  mediaId: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  synopsis: string;
+  durationLabel: string;
+  durationSeconds: number;
+  thumbnailUrl: string;
+  mediaFilename?: string | null;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  recapEndSec?: number | null;
+  progressSeconds?: number;
+  completed?: boolean;
+  lastWatchedAt?: number;
+  isCustom?: boolean;
+}
+
+export interface MediaEpisodesResponse {
+  mediaId: string;
+  seasons: number[];
+  episodes: EpisodeItem[];
+  nextEpisode: EpisodeItem | null;
+}
+
 export interface AdminCommentsResponse {
   comments: MediaCommentItem[];
   counts: {
@@ -295,4 +330,48 @@ export interface AdminCommentsResponse {
   };
 }
 
-
+export interface AdminAnalyticsResponse {
+  summary: {
+    totalTitles: number;
+    moviesCount: number;
+    showsCount: number;
+    upcomingCount: number;
+    customCount: number;
+    totalEpisodes: number;
+    totalViews: number;
+    totalWatchSessions: number;
+    completedSessions: number;
+    completionRate: number;
+    averageRating: number | null;
+    totalRatings: number;
+    totalComments: number;
+    flaggedComments: number;
+    openIssues: number;
+    recentActivity7d: number;
+  };
+  topWatched: {
+    id: string;
+    title: string;
+    mediaType: MediaType;
+    maturityRating: MaturityRating;
+    backdropUrl: string;
+    viewCount: number;
+    watchSessions: number;
+    completionRate: number;
+  }[];
+  topRated: {
+    id: string;
+    title: string;
+    mediaType: MediaType;
+    maturityRating: MaturityRating;
+    backdropUrl: string;
+    averageRating: number;
+    ratingCount: number;
+  }[];
+  genreBreakdown: {
+    genre: string;
+    titleCount: number;
+    viewCount: number;
+    sharePercent: number;
+  }[];
+}

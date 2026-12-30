@@ -212,4 +212,38 @@ CREATE TABLE media_ratings (
     INDEX idx_rating_user_media (user_id, media_id)
 ) ENGINE=InnoDB;
 
+CREATE TABLE media_episodes (
+    id VARCHAR(64) PRIMARY KEY,
+    media_id VARCHAR(64) NOT NULL,
+    season_number SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+    episode_number SMALLINT UNSIGNED NOT NULL DEFAULT 1,
+    title VARCHAR(120) NOT NULL,
+    synopsis TEXT NOT NULL,
+    duration_label VARCHAR(24) NOT NULL DEFAULT '48m',
+    duration_seconds INT UNSIGNED NOT NULL DEFAULT 24,
+    thumbnail_url VARCHAR(512) NOT NULL,
+    media_filename VARCHAR(180) NULL,
+    intro_start_sec INT UNSIGNED NULL,
+    intro_end_sec INT UNSIGNED NULL,
+    recap_end_sec INT UNSIGNED NULL,
+    is_custom TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_ep_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    UNIQUE KEY uk_media_season_episode (media_id, season_number, episode_number),
+    INDEX idx_ep_media_order (media_id, season_number, episode_number)
+) ENGINE=InnoDB;
 
+CREATE TABLE episode_progress (
+    profile_id CHAR(36) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    episode_id VARCHAR(64) NOT NULL,
+    position_seconds INT UNSIGNED NOT NULL DEFAULT 0,
+    duration_seconds INT UNSIGNED NOT NULL DEFAULT 0,
+    completed TINYINT(1) NOT NULL DEFAULT 0,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (profile_id, episode_id),
+    CONSTRAINT fk_ep_prog_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ep_prog_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ep_prog_episode FOREIGN KEY (episode_id) REFERENCES media_episodes(id) ON DELETE CASCADE,
+    INDEX idx_ep_prog_media (profile_id, media_id)
+) ENGINE=InnoDB;

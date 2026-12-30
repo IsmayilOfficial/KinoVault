@@ -46,6 +46,25 @@ export interface MediaItem {
   releaseDateLabel?: string;
   releaseStatus?: ReleaseStatus | null;
   isCustom?: boolean;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  recapEndSec?: number | null;
+}
+
+export interface CatalogEpisode {
+  id: string;
+  mediaId: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  synopsis: string;
+  durationLabel: string;
+  durationSeconds: number;
+  thumbnailUrl: string;
+  mediaFilename: string;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  recapEndSec?: number | null;
 }
 
 export const MATURITY_LEVELS: Record<MaturityRating, number> = {
@@ -466,6 +485,185 @@ export function resolveSubtitleTracks(item: MediaItem): SubtitleTrackOption[] {
     { code: 'es', label: 'Español' },
     { code: 'fr', label: 'Français' },
   ];
+}
+
+export const SERIES_EPISODES: CatalogEpisode[] = [
+  // The Velvet Alibi (Limited Series · Season 1)
+  {
+    id: 'va-s1e1',
+    mediaId: 'velvet-alibi',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    title: 'The Burned Ledger',
+    synopsis: 'When an estate auction lists a 1978 ministry ledger presumed destroyed, archivist Pavel Novak is pulled back into Prague’s night archive.',
+    durationLabel: '52m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_velvet_alibi_1795041007028.jpg',
+    mediaFilename: 'velvet-alibi.mp4',
+    introStartSec: 2,
+    introEndSec: 7,
+    recapEndSec: null,
+  },
+  {
+    id: 'va-s1e2',
+    mediaId: 'velvet-alibi',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    title: 'Cobblestones in Rain',
+    synopsis: 'A coded margin note leads Pavel to a bookbinder along the Vltava who recognizes the handwriting of a vanished witness.',
+    durationLabel: '50m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_iron_courier_1795041009078.jpg',
+    mediaFilename: 'iron-courier.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 8,
+  },
+  {
+    id: 'va-s1e3',
+    mediaId: 'velvet-alibi',
+    seasonNumber: 1,
+    episodeNumber: 3,
+    title: 'Harbor Testimony',
+    synopsis: 'Midnight recordings surface from an old river tug, forcing Pavel to confront the minister who signed his dismissal.',
+    durationLabel: '54m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_glass_horizon_1795041008067.jpg',
+    mediaFilename: 'glass-horizon.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 8,
+  },
+  {
+    id: 'va-s1e4',
+    mediaId: 'velvet-alibi',
+    seasonNumber: 1,
+    episodeNumber: 4,
+    title: 'Velvet Alibi',
+    synopsis: 'As dawn fog closes over Charles Bridge, Pavel must decide whether to release the final dossier before the couriers vanish.',
+    durationLabel: '58m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_velvet_alibi_1795041007028.jpg',
+    mediaFilename: 'velvet-alibi.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 8,
+  },
+
+  // Echoes of Svalbard (1 Season)
+  {
+    id: 'se-s1e1',
+    mediaId: 'svalbard-echoes',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    title: 'First Freeze',
+    synopsis: 'Crew aboard the ice-class vessel Nordis drop hydrophones into the widening fjords before polar night settles over Spitsbergen.',
+    durationLabel: '48m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_svalbard_echoes_1795041007623.jpg',
+    mediaFilename: 'svalbard-echoes.mp4',
+    introStartSec: 1,
+    introEndSec: 6,
+    recapEndSec: null,
+  },
+  {
+    id: 'se-s1e2',
+    mediaId: 'svalbard-echoes',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    title: 'Sub-Glacial Choir',
+    synopsis: 'Deep acoustic arrays capture rhythmic ice fracturing miles below the glacier shelf, revealing uncharted thermal currents.',
+    durationLabel: '46m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_meridian_nine_1795041005320.jpg',
+    mediaFilename: 'meridian-nine.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 7,
+  },
+  {
+    id: 'se-s1e3',
+    mediaId: 'svalbard-echoes',
+    seasonNumber: 1,
+    episodeNumber: 3,
+    title: 'Return of the Sun',
+    synopsis: 'After fourteen weeks in darkness, the research team retrieves the final data buoys just as the first violet light crests the ridge.',
+    durationLabel: '51m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_svalbard_echoes_1795041007623.jpg',
+    mediaFilename: 'svalbard-echoes.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 7,
+  },
+
+  // Signal from Kepler (2 Seasons)
+  {
+    id: 'ks-s1e1',
+    mediaId: 'kepler-signal',
+    seasonNumber: 1,
+    episodeNumber: 1,
+    title: 'Array Zero',
+    synopsis: 'At 5,000 meters in the Atacama desert, acoustician Lucia Morales isolates a repeating harmonic tone buried in cosmic background noise.',
+    durationLabel: '55m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_kepler_signal_1795041009306.jpg',
+    mediaFilename: 'kepler-signal.mp4',
+    introStartSec: 2,
+    introEndSec: 7,
+    recapEndSec: null,
+  },
+  {
+    id: 'ks-s1e2',
+    mediaId: 'kepler-signal',
+    seasonNumber: 1,
+    episodeNumber: 2,
+    title: 'Seventy-Two Hours',
+    synopsis: 'International verification teams race against the Earth’s rotation to lock onto the Kepler quadrant before signal horizon loss.',
+    durationLabel: '57m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_meridian_nine_1795041005320.jpg',
+    mediaFilename: 'meridian-nine.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 8,
+  },
+  {
+    id: 'ks-s2e1',
+    mediaId: 'kepler-signal',
+    seasonNumber: 2,
+    episodeNumber: 1,
+    title: 'Second Harmonic',
+    synopsis: 'Six months after the silence protocol, a southern hemisphere telescope confirms the pulse carries a deliberate prime-number cadence.',
+    durationLabel: '56m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_kepler_signal_1795041009306.jpg',
+    mediaFilename: 'kepler-signal.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 8,
+  },
+  {
+    id: 'ks-s2e2',
+    mediaId: 'kepler-signal',
+    seasonNumber: 2,
+    episodeNumber: 2,
+    title: 'Quiet Meridian',
+    synopsis: 'Lucia and the UN telemetry council debate whether to broadcast a narrow-band response during the next conjunction window.',
+    durationLabel: '59m',
+    durationSeconds: 24,
+    thumbnailUrl: '/src/assets/images/cinema_clockwork_harbor_1795041007667.jpg',
+    mediaFilename: 'clockwork-harbor.mp4',
+    recapEndSec: 3,
+    introStartSec: 3,
+    introEndSec: 8,
+  },
+];
+
+export function getBuiltInEpisodesForMedia(mediaId: string): CatalogEpisode[] {
+  return SERIES_EPISODES.filter((ep) => ep.mediaId === mediaId).sort(
+    (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+  );
 }
 
 // Indexed token relevance scoring & multi-facet filter engine for CMS catalog browse

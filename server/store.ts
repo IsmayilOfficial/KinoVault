@@ -69,6 +69,7 @@ export interface FavoriteRecord {
 export interface ProgressRecord {
   profileId: string;
   mediaId: string;
+  episodeId?: string | null;
   positionSeconds: number;
   durationSeconds: number;
   updatedAt: number;
@@ -77,6 +78,7 @@ export interface ProgressRecord {
 export interface WatchHistoryRecord {
   profileId: string;
   mediaId: string;
+  episodeId?: string | null;
   lastPositionSeconds: number;
   durationSeconds: number;
   completed: boolean;
@@ -197,6 +199,24 @@ export interface MediaRatingRecord {
   updatedAt: number;
 }
 
+export interface CustomEpisodeRecord {
+  id: string;
+  accountId: string;
+  mediaId: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  synopsis: string;
+  durationLabel: string;
+  durationSeconds: number;
+  thumbnailUrl: string;
+  mediaFilename: string;
+  introStartSec?: number | null;
+  introEndSec?: number | null;
+  recapEndSec?: number | null;
+  createdAt: number;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -209,6 +229,7 @@ export interface StoreSchema {
   auditLogs: SecurityAuditRecord[];
   libraryActivity: MediaActivityRecord[];
   customMedia: CustomMediaRecord[];
+  episodes: CustomEpisodeRecord[];
   userIssues: UserIssueRecord[];
   comments: MediaCommentRecord[];
   ratings: MediaRatingRecord[];
@@ -229,6 +250,7 @@ const EMPTY_STORE: StoreSchema = {
   auditLogs: [],
   libraryActivity: [],
   customMedia: [],
+  episodes: [],
   userIssues: [],
   comments: [],
   ratings: [],
@@ -261,6 +283,7 @@ export function loadStore(): StoreSchema {
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
       libraryActivity: Array.isArray(parsed.libraryActivity) ? parsed.libraryActivity : [],
       customMedia: Array.isArray(parsed.customMedia) ? parsed.customMedia : [],
+      episodes: Array.isArray(parsed.episodes) ? parsed.episodes : [],
       userIssues: Array.isArray(parsed.userIssues) ? parsed.userIssues : [],
       comments: Array.isArray(parsed.comments) ? parsed.comments : [],
       ratings: Array.isArray(parsed.ratings) ? parsed.ratings : [],

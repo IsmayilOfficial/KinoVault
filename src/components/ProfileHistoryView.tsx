@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Clock, Film, Play, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { CheckCircle2, Clock, Film, Play, Search, Trash2, X } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
-import type { AccountInfo, AvatarKey, MediaItem, UserProfile, WatchHistoryEntry } from '../types';
+import type { AccountInfo, AvatarKey, EpisodeItem, MediaItem, UserProfile, WatchHistoryEntry } from '../types';
+import { ConfirmDialog } from './admin/adminUtils';
 import { AVATAR_KEYS, ProfileAvatar } from './ProfileAvatar';
+
+type HistoryFilter = 'all' | 'in_progress' | 'completed' | 'movie' | 'show';
 
 interface ProfileHistoryViewProps {
   account: AccountInfo;
   activeProfile: UserProfile;
   catalog: MediaItem[];
   onProfileUpdated: (profile: UserProfile, account: AccountInfo) => void;
-  onPlayMedia: (item: MediaItem) => void;
+  onPlayMedia: (item: MediaItem, episode?: EpisodeItem | null) => void;
   onBrowse: () => void;
 }
 
@@ -20,6 +23,10 @@ function formatWatchedAt(ts: number): string {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function entryKey(entry: WatchHistoryEntry): string {
+  return `${entry.mediaId}::${entry.episodeId ?? ''}`;
 }
 
 export function ProfileHistoryView({
@@ -39,6 +46,10 @@ export function ProfileHistoryView({
 
   const [history, setHistory] = useState<WatchHistoryEntry[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+  const [historySearch, setHistorySearch] = useState('');
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   useEffect(() => {
     setName(activeProfile.name);
@@ -88,33 +99,86 @@ export function ProfileHistoryView({
     }
   }
 
-  async function handleRemoveEntry(mediaId: string) {
+  async function handleRemoveEntry(entry: WatchHistoryEntry) {
+    const query = entry.episodeId ? `?episodeId=${encodeURIComponent(entry.episodeId)}` : '';
     try {
-      await apiRequest(`/api/history/${encodeURIComponent(mediaId)}`, { method: 'DELETE' });
-      setHistory((prev) => prev.filter((h) => h.mediaId !== mediaId));
+      await apiRequest(`/api/history/${encodeURIComponent(entry.mediaId)}${query}`, { method: 'DELETE' });
+      const target = entryKey(entry);
+      setHistory((prev) => prev.filter((h) => entryKey(h) !== target));
     } catch {
       // Ignore transient errors
     }
   }
 
   async function handleClearAll() {
+    setClearingAll(true);
     try {
       await apiRequest('/api/history', { method: 'DELETE' });
       setHistory([]);
+      setConfirmClearAll(false);
     } catch {
       // Ignore transient errors
+    } finally {
+      setClearingAll(false);
     }
   }
+
+  function handleResume(entry: WatchHistoryEntry, mediaItem: MediaItem) {
+    if (entry.episodeId) {
+      const ep: EpisodeItem = {
+        id: entry.episodeId,
+        mediaId: entry.mediaId,
+        seasonNumber: entry.seasonNumber ?? 1,
+        episodeNumber: entry.episodeNumber ?? 1,
+        title: entry.episodeTitle ?? 'Episode',
+        synopsis: mediaItem.synopsis,
+        durationLabel: entry.durationLabel,
+        durationSeconds: entry.durationSeconds || 24,
+        thumbnailUrl: entry.backdropUrl,
+        progressSeconds: entry.completed ? 0 : entry.lastPositionSeconds,
+        completed: entry.completed,
+      };
+      onPlayMedia(mediaItem, ep);
+    } else {
+      onPlayMedia(mediaItem, null);
+    }
+  }
+
+  const filterCounts = useMemo(
+    () => ({
+      all: history.length,
+      in_progress: history.filter((h) => !h.completed && h.lastPositionSeconds > 0).length,
+      completed: history.filter((h) => h.completed).length,
+      movie: history.filter((h) => h.mediaType === 'movie').length,
+      show: history.filter((h) => h.mediaType === 'show').length,
+    }),
+    [history]
+  );
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return history.filter((entry) => {
+      if (historyFilter === 'in_progress' && (entry.completed || entry.lastPositionSeconds <= 0)) return false;
+      if (historyFilter === 'completed' && !entry.completed) return false;
+      if (historyFilter === 'movie' && entry.mediaType !== 'movie') return false;
+      if (historyFilter === 'show' && entry.mediaType !== 'show') return false;
+      if (q) {
+        const hay = `${entry.title} ${entry.episodeTitle ?? ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+      return true;
+    });
+  }, [history, historyFilter, historySearch]);
 
   return (
     <div className="max-w-[1440px] mx-auto px-6 sm:px-10 pt-28 pb-20 space-y-10">
       <div className="border-b border-white/10 pb-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5">
-            Profile & Watch History
+            Profile &amp; Watch History
           </h1>
           <p className="text-sm text-[#9CA3AF]">
-            Update your viewer identity and review playback history for {activeProfile.name}.
+            Update your viewer identity, filter playback history, resume episodes, or remove entries for {activeProfile.name}.
           </p>
         </div>
         <div className="text-xs text-[#9CA3AF]">
@@ -209,24 +273,76 @@ export function ProfileHistoryView({
           </form>
         </section>
 
-        {/* Watch History List */}
-        <section className="lg:col-span-8 bg-[#12141A] border border-white/10 rounded-2xl p-6">
-          <div className="flex items-center justify-between gap-4 mb-5">
+        {/* Watch History Timeline */}
+        <section className="lg:col-span-8 bg-[#12141A] border border-white/10 rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-2.5">
               <Clock className="w-4 h-4 text-[#E50914]" />
               <h2 className="font-display text-lg font-semibold text-white">Watch History</h2>
+              <span className="font-mono-code tabular-nums text-xs text-[#9CA3AF]">
+                ({history.length})
+              </span>
             </div>
 
             {history.length > 0 && (
               <button
                 type="button"
-                onClick={handleClearAll}
-                className="text-xs font-medium text-[#9CA3AF] hover:text-white transition-colors"
+                onClick={() => setConfirmClearAll(true)}
+                className="text-xs font-medium text-[#9CA3AF] hover:text-[#FCA5A5] transition-colors"
               >
-                Clear History
+                Clear All History
               </button>
             )}
           </div>
+
+          {history.length > 0 && (
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-white/10">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  ['all', `All (${filterCounts.all})`],
+                  ['in_progress', `In Progress (${filterCounts.in_progress})`],
+                  ['completed', `Completed (${filterCounts.completed})`],
+                  ['movie', `Movies (${filterCounts.movie})`],
+                  ['show', `Series (${filterCounts.show})`],
+                ] as [HistoryFilter, string][]).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setHistoryFilter(key)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
+                      historyFilter === key
+                        ? 'bg-white text-[#08090B] border-white'
+                        : 'bg-[#08090B] text-[#D1D5DB] border-white/15 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-52">
+                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder="Filter history..."
+                  aria-label="Filter watch history"
+                  className="w-full pl-8 pr-7 py-1.5 bg-[#08090B] border border-white/15 rounded-lg text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
+                />
+                {historySearch && (
+                  <button
+                    type="button"
+                    onClick={() => setHistorySearch('')}
+                    aria-label="Clear history search"
+                    className="p-1 text-[#9CA3AF] hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {loadingHistory ? (
             <div className="py-12 text-center text-sm text-[#9CA3AF]">Loading watch history...</div>
@@ -235,7 +351,7 @@ export function ProfileHistoryView({
               <Film className="w-8 h-8 text-[#6B7280] mx-auto mb-3" />
               <p className="text-sm font-medium text-white mb-1">No watch history yet</p>
               <p className="text-xs text-[#9CA3AF] mb-4">
-                Films and shows you watch will appear here for quick resuming.
+                Films and episodes you watch will appear here for quick resuming.
               </p>
               <button
                 type="button"
@@ -245,9 +361,13 @@ export function ProfileHistoryView({
                 Browse Titles
               </button>
             </div>
+          ) : filteredHistory.length === 0 ? (
+            <div className="py-10 text-center bg-[#08090B] border border-white/10 rounded-xl text-xs text-[#9CA3AF]">
+              No history entries match your current filter.
+            </div>
           ) : (
             <div className="divide-y divide-white/10">
-              {history.map((entry) => {
+              {filteredHistory.map((entry) => {
                 const pct =
                   entry.durationSeconds > 0
                     ? Math.min(100, Math.round((entry.lastPositionSeconds / entry.durationSeconds) * 100))
@@ -256,7 +376,7 @@ export function ProfileHistoryView({
 
                 return (
                   <div
-                    key={entry.mediaId}
+                    key={entryKey(entry)}
                     className="py-4 first:pt-0 last:pb-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                   >
                     <div className="flex items-center gap-4 min-w-0">
@@ -267,15 +387,36 @@ export function ProfileHistoryView({
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
-                        {pct > 0 && (
+                        {(pct > 0 || entry.completed) && (
                           <div className="absolute bottom-0 inset-x-0 h-1 bg-white/20">
-                            <div className="h-full bg-[#E50914]" style={{ width: `${pct}%` }} />
+                            <div
+                              className="h-full bg-[#E50914]"
+                              style={{ width: `${entry.completed ? 100 : pct}%` }}
+                            />
                           </div>
                         )}
                       </div>
 
                       <div className="min-w-0">
-                        <div className="font-medium text-sm text-white truncate">{entry.title}</div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-sm text-white truncate">{entry.title}</span>
+                          {entry.episodeId && entry.seasonNumber && entry.episodeNumber && (
+                            <span className="font-mono-code tabular-nums text-[11px] px-1.5 py-0.5 rounded bg-white/10 text-[#E5E7EB]">
+                              S{entry.seasonNumber} E{entry.episodeNumber}
+                            </span>
+                          )}
+                          {entry.completed && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              Completed
+                            </span>
+                          )}
+                        </div>
+                        {entry.episodeTitle && (
+                          <div className="text-xs text-[#D1D5DB] truncate mt-0.5">
+                            {entry.episodeTitle}
+                          </div>
+                        )}
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-[#9CA3AF]">
                           <span>{entry.mediaType === 'show' ? 'Series' : 'Movie'}</span>
                           <span aria-hidden="true">·</span>
@@ -283,7 +424,7 @@ export function ProfileHistoryView({
                           <span aria-hidden="true">·</span>
                           <span>{entry.maturityRating}</span>
                           <span aria-hidden="true">·</span>
-                          <span>{entry.completed ? 'Completed' : `${pct}% watched`}</span>
+                          <span>{entry.completed ? 'Finished' : `${pct}% watched`}</span>
                         </div>
                         <div className="mt-1 text-xs text-[#6B7280] font-mono-code">
                           Last watched {formatWatchedAt(entry.watchedAt)}
@@ -295,7 +436,7 @@ export function ProfileHistoryView({
                       {mediaItem && (
                         <button
                           type="button"
-                          onClick={() => onPlayMedia(mediaItem)}
+                          onClick={() => handleResume(entry, mediaItem)}
                           className="px-3.5 py-2 bg-[#1D2029] hover:bg-[#262A36] border border-white/10 text-xs font-medium text-white rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
@@ -304,8 +445,8 @@ export function ProfileHistoryView({
                       )}
                       <button
                         type="button"
-                        onClick={() => handleRemoveEntry(entry.mediaId)}
-                        aria-label={`Remove ${entry.title} from watch history`}
+                        onClick={() => void handleRemoveEntry(entry)}
+                        aria-label={`Remove ${entry.title}${entry.episodeTitle ? ` ${entry.episodeTitle}` : ''} from watch history`}
                         className="p-2 text-[#9CA3AF] hover:text-[#FCA5A5] hover:bg-[#E50914]/15 rounded-lg transition-colors"
                       >
                         <Trash2 className="w-4 h-4" />
@@ -318,6 +459,18 @@ export function ProfileHistoryView({
           )}
         </section>
       </div>
+
+      <ConfirmDialog
+        open={confirmClearAll}
+        title="Clear All Watch History"
+        description={`Remove all ${history.length} watch history entries and resume progress for ${activeProfile.name}?`}
+        confirmLabel="Clear History"
+        busy={clearingAll}
+        onCancel={() => {
+          if (!clearingAll) setConfirmClearAll(false);
+        }}
+        onConfirm={() => void handleClearAll()}
+      />
     </div>
   );
 }

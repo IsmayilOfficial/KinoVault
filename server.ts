@@ -10,6 +10,7 @@ import {
   ALLOWED_RELEASE_STATUSES,
   CURATED_BACKDROPS,
   getAnyMediaById,
+  getBuiltInEpisodesForMedia,
   getMediaById,
   isRatingAllowed,
   MATURITY_LEVELS,
@@ -17,6 +18,7 @@ import {
   resolveAudioTracks,
   resolveSubtitleTracks,
   scoreAndFilterCatalog,
+  SERIES_EPISODES,
   STUDIO_MEDIA_FILES,
   UPCOMING_CATALOG,
   type AudioTrackOption,
@@ -63,6 +65,7 @@ import {
   saveStore,
   type AccountRecord,
   type AvatarKey,
+  type CustomEpisodeRecord,
   type CustomMediaRecord,
   type IssueCategory,
   type IssueStatus,
@@ -1088,6 +1091,11 @@ async function startServer(): Promise<void> {
     const serializeItem = (item: MediaItem) => {
       const prog = progressMap.get(item.id);
       const ratingStats = summarizeRatingsForMedia(store, req.auth!.account.id, item.id, profile.id);
+      const builtInEpCount = item.mediaType === 'show' ? getBuiltInEpisodesForMedia(item.id).length : 0;
+      const customEpCount =
+        item.mediaType === 'show'
+          ? store.episodes.filter((ep) => ep.accountId === req.auth!.account.id && ep.mediaId === item.id).length
+          : 0;
       return {
         id: item.id,
         mediaType: item.mediaType,
@@ -1123,6 +1131,10 @@ async function startServer(): Promise<void> {
         isCustom: Boolean(item.isCustom),
         averageRating: ratingStats.averageRating,
         ratingCount: ratingStats.ratingCount,
+        episodeCount: builtInEpCount + customEpCount,
+        introStartSec: item.introStartSec ?? (item.mediaType === 'movie' ? 1 : 2),
+        introEndSec: item.introEndSec ?? (item.mediaType === 'movie' ? 5 : 7),
+        recapEndSec: item.recapEndSec ?? null,
       };
     };
 
@@ -1885,7 +1897,36 @@ async function startServer(): Promise<void> {
     res.json({ entries: filtered, counts });
   });
 
-  // Issue short-lived HMAC-SHA256 signed stream ticket bound to current session + profile + mediaId
+  // Helper to return merged built-in + custom episodes for a show
+  const getAccountEpisodes = (accountId: string, mediaId: string, store: StoreSchema) => {
+    const builtIn = getBuiltInEpisodesForMedia(mediaId).map((ep) => ({
+      ...ep,
+      isCustom: false,
+    }));
+    const custom = store.episodes
+      .filter((ep) => ep.accountId === accountId && ep.mediaId === mediaId)
+      .map((ep) => ({
+        id: ep.id,
+        mediaId: ep.mediaId,
+        seasonNumber: ep.seasonNumber,
+        episodeNumber: ep.episodeNumber,
+        title: ep.title,
+        synopsis: ep.synopsis,
+        durationLabel: ep.durationLabel,
+        durationSeconds: ep.durationSeconds,
+        thumbnailUrl: ep.thumbnailUrl,
+        mediaFilename: ep.mediaFilename,
+        introStartSec: ep.introStartSec ?? null,
+        introEndSec: ep.introEndSec ?? null,
+        recapEndSec: ep.recapEndSec ?? null,
+        isCustom: true,
+      }));
+    return [...builtIn, ...custom].sort(
+      (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+    );
+  };
+
+  // Issue short-lived HMAC-SHA256 signed stream ticket bound to current session + profile + mediaId (+ optional episodeId)
   app.post('/api/stream/:id/ticket', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
     const { account, session, activeProfile } = req.auth!;
     const store = loadStore();
@@ -1899,17 +1940,30 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const requestedEpId = typeof req.body?.episodeId === 'string' ? sanitizeDisplayText(req.body.episodeId, 64) : '';
+    let validEpId = '';
+    if (requestedEpId) {
+      const ep = getAccountEpisodes(account.id, media.id, store).find((e) => e.id === requestedEpId);
+      if (!ep) {
+        res.status(404).json({ error: 'Episode not found for this series.' });
+        return;
+      }
+      validEpId = ep.id;
+    }
+
+    const ticketMediaKey = validEpId ? `${media.id}::${validEpId}` : media.id;
     const { ticket, expiresAt } = createSignedStreamTicket({
       sessionId: session.id,
       profileId: activeProfile!.id,
-      mediaId: media.id,
+      mediaId: ticketMediaKey,
       ttlSeconds: STREAM_TICKET_TTL_SEC,
     });
 
+    const epQuery = validEpId ? `&episodeId=${encodeURIComponent(validEpId)}` : '';
     res.json({
       ticket,
       expiresAt,
-      streamUrl: `/api/stream/${encodeURIComponent(media.id)}?ticket=${encodeURIComponent(ticket)}`,
+      streamUrl: `/api/stream/${encodeURIComponent(media.id)}?ticket=${encodeURIComponent(ticket)}${epQuery}`,
       watermark: `${activeProfile!.name.toUpperCase().slice(0, 8)}-${session.id.slice(0, 8).toUpperCase()}`,
     });
   });
@@ -1917,9 +1971,11 @@ async function startServer(): Promise<void> {
   // Hardened HTTP 206 Partial Content Video Streaming Endpoint (Requires Signed Stream Ticket + Live Active Session)
   app.get('/api/stream/:id', (req: Request, res: Response) => {
     const ticket = typeof req.query.ticket === 'string' ? req.query.ticket : '';
+    const requestedEpId = typeof req.query.episodeId === 'string' ? sanitizeDisplayText(req.query.episodeId, 64) : '';
+    const ticketMediaKey = requestedEpId ? `${req.params.id}::${requestedEpId}` : req.params.id;
     const verified = verifySignedStreamTicket({
       ticket,
-      mediaId: req.params.id,
+      mediaId: ticketMediaKey,
       expectedSessionId: req.auth?.session.id,
       expectedProfileId: req.auth?.activeProfile?.id,
     });
@@ -1956,7 +2012,17 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const filePath = media.mediaFilename ? resolveSafeMediaPath(MEDIA_ROOT, media.mediaFilename) : null;
+    let resolvedFilename = media.mediaFilename;
+    if (requestedEpId) {
+      const ep = getAccountEpisodes(session.accountId, media.id, store).find((e) => e.id === requestedEpId);
+      if (!ep) {
+        res.status(404).json({ error: 'Episode not found.' });
+        return;
+      }
+      resolvedFilename = ep.mediaFilename || media.mediaFilename;
+    }
+
+    const filePath = resolvedFilename ? resolveSafeMediaPath(MEDIA_ROOT, resolvedFilename) : null;
     if (!filePath || !fs.existsSync(filePath)) {
       res.status(404).json({ error: 'Media stream unavailable.' });
       return;
@@ -2089,45 +2155,90 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const clamped = Math.min(Math.round(rawPos), media.durationSeconds);
-    const completed = clamped >= media.durationSeconds - 1;
+    const rawEpId = typeof req.body?.episodeId === 'string' ? sanitizeDisplayText(req.body.episodeId, 64) : '';
+    let validEpisode: ReturnType<typeof getAccountEpisodes>[number] | null = null;
+    if (rawEpId) {
+      validEpisode = getAccountEpisodes(account.id, media.id, store).find((e) => e.id === rawEpId) ?? null;
+      if (!validEpisode) {
+        res.status(404).json({ error: 'Episode not found for this series.' });
+        return;
+      }
+    }
+
+    const targetDuration = validEpisode ? Math.max(1, validEpisode.durationSeconds) : Math.max(1, media.durationSeconds);
+    const clamped = Math.min(Math.round(rawPos), targetDuration);
+    const completed = clamped >= targetDuration - 1;
     const now = Date.now();
 
-    const existing = store.progress.find((p) => p.profileId === profile!.id && p.mediaId === media.id);
+    // Update show/movie top-level progress so Continue Watching reflects latest activity
+    const existing = store.progress.find((p) => p.profileId === profile!.id && p.mediaId === media.id && !p.episodeId);
     if (existing) {
       existing.positionSeconds = completed ? 0 : clamped;
-      existing.durationSeconds = media.durationSeconds;
+      existing.durationSeconds = targetDuration;
       existing.updatedAt = now;
     } else {
       store.progress.push({
         profileId: profile!.id,
         mediaId: media.id,
+        episodeId: null,
         positionSeconds: completed ? 0 : clamped,
-        durationSeconds: media.durationSeconds,
+        durationSeconds: targetDuration,
         updatedAt: now,
       });
     }
 
-    // Record persistent Watch History entry
-    const hist = store.watchHistory.find((h) => h.profileId === profile!.id && h.mediaId === media.id);
+    // Track per-episode progress record when watching a series episode
+    if (validEpisode) {
+      const epProg = store.progress.find(
+        (p) => p.profileId === profile!.id && p.mediaId === media.id && p.episodeId === validEpisode!.id
+      );
+      if (epProg) {
+        epProg.positionSeconds = completed ? targetDuration : clamped;
+        epProg.durationSeconds = targetDuration;
+        epProg.updatedAt = now;
+      } else {
+        store.progress.push({
+          profileId: profile!.id,
+          mediaId: media.id,
+          episodeId: validEpisode.id,
+          positionSeconds: completed ? targetDuration : clamped,
+          durationSeconds: targetDuration,
+          updatedAt: now,
+        });
+      }
+    }
+
+    // Record persistent Watch History entry keyed by (profileId, mediaId, episodeId)
+    const hist = store.watchHistory.find(
+      (h) =>
+        h.profileId === profile!.id &&
+        h.mediaId === media.id &&
+        (h.episodeId || '') === (validEpisode?.id || '')
+    );
     if (hist) {
       hist.lastPositionSeconds = clamped;
-      hist.durationSeconds = media.durationSeconds;
+      hist.durationSeconds = targetDuration;
       hist.completed = completed || hist.completed;
       hist.watchedAt = now;
     } else {
       store.watchHistory.push({
         profileId: profile!.id,
         mediaId: media.id,
+        episodeId: validEpisode?.id ?? null,
         lastPositionSeconds: clamped,
-        durationSeconds: media.durationSeconds,
+        durationSeconds: targetDuration,
         completed,
         watchedAt: now,
       });
     }
 
     saveStore(store);
-    res.json({ mediaId: media.id, positionSeconds: completed ? 0 : clamped });
+    res.json({
+      mediaId: media.id,
+      episodeId: validEpisode?.id ?? null,
+      positionSeconds: completed ? 0 : clamped,
+      completed,
+    });
   });
 
   // Watch History endpoints scoped strictly to active profile
@@ -2141,14 +2252,21 @@ async function startServer(): Promise<void> {
       .map((h) => {
         const media = findAccountMediaById(account.id, h.mediaId, store);
         if (!media || !isRatingAllowed(media.maturityRating, profile!.maxRating)) return null;
+        const ep = h.episodeId
+          ? getAccountEpisodes(account.id, media.id, store).find((e) => e.id === h.episodeId) ?? null
+          : null;
         return {
           mediaId: media.id,
+          episodeId: ep?.id ?? null,
+          seasonNumber: ep?.seasonNumber ?? null,
+          episodeNumber: ep?.episodeNumber ?? null,
+          episodeTitle: ep?.title ?? null,
           title: media.title,
           mediaType: media.mediaType,
           year: media.year,
-          durationLabel: media.durationLabel,
+          durationLabel: ep?.durationLabel ?? media.durationLabel,
           maturityRating: media.maturityRating,
-          backdropUrl: media.backdropUrl,
+          backdropUrl: ep?.thumbnailUrl ?? media.backdropUrl,
           lastPositionSeconds: h.lastPositionSeconds,
           durationSeconds: h.durationSeconds,
           completed: h.completed,
@@ -2163,12 +2281,22 @@ async function startServer(): Promise<void> {
   app.delete('/api/history/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
     const profile = req.auth!.activeProfile!;
     const store = loadStore();
-    store.watchHistory = store.watchHistory.filter(
-      (h) => !(h.profileId === profile.id && h.mediaId === req.params.mediaId)
-    );
-    store.progress = store.progress.filter(
-      (p) => !(p.profileId === profile.id && p.mediaId === req.params.mediaId)
-    );
+    const episodeId = typeof req.query.episodeId === 'string' ? sanitizeDisplayText(req.query.episodeId, 64) : '';
+    if (episodeId) {
+      store.watchHistory = store.watchHistory.filter(
+        (h) => !(h.profileId === profile.id && h.mediaId === req.params.mediaId && (h.episodeId || '') === episodeId)
+      );
+      store.progress = store.progress.filter(
+        (p) => !(p.profileId === profile.id && p.mediaId === req.params.mediaId && (p.episodeId || '') === episodeId)
+      );
+    } else {
+      store.watchHistory = store.watchHistory.filter(
+        (h) => !(h.profileId === profile.id && h.mediaId === req.params.mediaId)
+      );
+      store.progress = store.progress.filter(
+        (p) => !(p.profileId === profile.id && p.mediaId === req.params.mediaId)
+      );
+    }
     saveStore(store);
     res.json({ ok: true });
   });
@@ -2734,6 +2862,297 @@ async function startServer(): Promise<void> {
     });
     saveStore(store);
     res.json({ ok: true });
+  });
+
+  // Series Episodes Endpoints (viewer read + admin CRUD)
+  app.get('/api/media/:mediaId/episodes', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, activeProfile!.maxRating)) {
+      res.status(403).json({ error: 'Title restricted for this profile.' });
+      return;
+    }
+
+    const rawEpisodes = getAccountEpisodes(account.id, media.id, store);
+    const episodes = rawEpisodes.map((ep) => {
+      const prog = store.progress.find(
+        (p) => p.profileId === activeProfile!.id && p.mediaId === media.id && p.episodeId === ep.id
+      );
+      const hist = store.watchHistory.find(
+        (h) => h.profileId === activeProfile!.id && h.mediaId === media.id && h.episodeId === ep.id
+      );
+      const completed = Boolean(hist?.completed);
+      const pos = completed ? 0 : (prog?.positionSeconds ?? 0);
+      return {
+        ...ep,
+        progressSeconds: pos,
+        completed,
+      };
+    });
+
+    const seasons = Array.from(new Set(episodes.map((e) => e.seasonNumber))).sort((a, b) => a - b);
+    const inProgress = episodes.find((e) => (e.progressSeconds ?? 0) > 0 && !e.completed);
+    const firstUnwatched = episodes.find((e) => !e.completed);
+    const nextEpisode = inProgress ?? firstUnwatched ?? episodes[0] ?? null;
+
+    res.json({
+      mediaId: media.id,
+      seasons,
+      episodes,
+      nextEpisode,
+    });
+  });
+
+  app.post('/api/admin/media/:mediaId/episodes', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    if (!media || media.mediaType !== 'show') {
+      res.status(404).json({ error: 'Series not found.' });
+      return;
+    }
+
+    const seasonNumber = Math.max(1, Math.min(50, Math.round(Number(req.body?.seasonNumber) || 1)));
+    const episodeNumber = Math.max(1, Math.min(200, Math.round(Number(req.body?.episodeNumber) || 1)));
+    const title = sanitizeDisplayText(req.body?.title, 120);
+    const synopsis = sanitizeDisplayText(req.body?.synopsis, 600) || `Season ${seasonNumber}, Episode ${episodeNumber} of ${media.title}.`;
+    const durationLabel = sanitizeDisplayText(req.body?.durationLabel, 24) || '48m';
+    const durationSeconds = Math.max(5, Math.min(36000, Math.round(Number(req.body?.durationSeconds) || 24)));
+    const introStartSec = req.body?.introStartSec !== undefined && req.body?.introStartSec !== ''
+      ? Math.max(0, Math.min(durationSeconds, Math.round(Number(req.body.introStartSec) || 0)))
+      : 2;
+    const introEndSec = req.body?.introEndSec !== undefined && req.body?.introEndSec !== ''
+      ? Math.max(introStartSec, Math.min(durationSeconds, Math.round(Number(req.body.introEndSec) || 7)))
+      : Math.min(durationSeconds, 7);
+    const recapEndSec = req.body?.recapEndSec !== undefined && req.body?.recapEndSec !== '' && Number(req.body.recapEndSec) > 0
+      ? Math.min(durationSeconds, Math.round(Number(req.body.recapEndSec)))
+      : null;
+
+    if (title.length < 2) {
+      res.status(400).json({ error: 'Episode title must be at least 2 characters.' });
+      return;
+    }
+
+    const rawThumb = typeof req.body?.thumbnailUrl === 'string' ? req.body.thumbnailUrl.trim() : '';
+    let thumbnailUrl = media.backdropUrl;
+    if (rawThumb) {
+      const checked = validateCoverBackdropUrl(rawThumb);
+      if (!checked) {
+        res.status(400).json({ error: 'Thumbnail must be a valid https:// URL or studio asset path.' });
+        return;
+      }
+      thumbnailUrl = checked;
+    }
+
+    const requestedFile = typeof req.body?.mediaFilename === 'string' ? path.basename(req.body.mediaFilename.trim()) : '';
+    let mediaFilename = media.mediaFilename || STUDIO_MEDIA_FILES[0];
+    if (requestedFile) {
+      if (!/\.(mp4|webm)$/i.test(requestedFile) || !resolveSafeMediaPath(MEDIA_ROOT, requestedFile)) {
+        res.status(400).json({ error: 'Select a valid MP4 or WebM stream filename.' });
+        return;
+      }
+      mediaFilename = requestedFile;
+    }
+
+    const newEp: CustomEpisodeRecord = {
+      id: `ep-${crypto.randomBytes(6).toString('hex')}`,
+      accountId: account.id,
+      mediaId: media.id,
+      seasonNumber,
+      episodeNumber,
+      title,
+      synopsis,
+      durationLabel,
+      durationSeconds,
+      thumbnailUrl,
+      mediaFilename,
+      introStartSec,
+      introEndSec,
+      recapEndSec,
+      createdAt: Date.now(),
+    };
+
+    store.episodes.push(newEp);
+    appendAuditLog(
+      store,
+      account.id,
+      'EPISODE_ADDED',
+      `Admin "${activeProfile!.name}" added S${seasonNumber}E${episodeNumber} "${title}" to "${media.title}".`
+    );
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile!.name,
+      action: 'updated',
+      mediaId: media.id,
+      mediaTitle: media.title,
+      summary: `Added S${seasonNumber} E${episodeNumber} "${title}" to "${media.title}".`,
+      changedFields: [
+        { field: 'episode', label: 'Episode Added', previousValue: '—', nextValue: `S${seasonNumber} E${episodeNumber}: ${title}` },
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
+    saveStore(store);
+    res.status(201).json({ episode: { ...newEp, isCustom: true, progressSeconds: 0, completed: false } });
+  });
+
+  app.delete('/api/admin/media/:mediaId/episodes/:episodeId', requireAdmin, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile } = req.auth!;
+    const store = loadStore();
+    const ep = store.episodes.find(
+      (e) => e.id === req.params.episodeId && e.mediaId === req.params.mediaId && e.accountId === account.id
+    );
+    if (!ep) {
+      res.status(404).json({ error: 'Custom episode not found.' });
+      return;
+    }
+    const media = findAnyAccountMediaById(account.id, req.params.mediaId, store);
+    store.episodes = store.episodes.filter((e) => e.id !== ep.id);
+    store.progress = store.progress.filter((p) => p.episodeId !== ep.id);
+    store.watchHistory = store.watchHistory.filter((h) => h.episodeId !== ep.id);
+
+    appendAuditLog(
+      store,
+      account.id,
+      'EPISODE_DELETED',
+      `Admin "${activeProfile!.name}" removed S${ep.seasonNumber}E${ep.episodeNumber} "${ep.title}" from "${media?.title ?? ep.mediaId}".`
+    );
+    appendMediaActivity(store, {
+      accountId: account.id,
+      adminAccountId: account.id,
+      adminProfileName: activeProfile!.name,
+      action: 'updated',
+      mediaId: ep.mediaId,
+      mediaTitle: media?.title ?? ep.mediaId,
+      summary: `Removed S${ep.seasonNumber} E${ep.episodeNumber} "${ep.title}" from "${media?.title ?? ep.mediaId}".`,
+      changedFields: [
+        { field: 'episode', label: 'Episode Removed', previousValue: `S${ep.seasonNumber} E${ep.episodeNumber}: ${ep.title}`, nextValue: 'Deleted' },
+      ],
+      imageChanged: false,
+      previousImageUrl: null,
+      nextImageUrl: null,
+    });
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // Lightweight View & Rating Analytics for Admin Studio
+  app.get('/api/admin/analytics', requireAdmin, (req: Request, res: Response) => {
+    const { account } = req.auth!;
+    const store = loadStore();
+    const released = getAccountCatalog(account.id, store);
+    const upcoming = getAccountUpcoming(account.id, store);
+    const allMedia = [...released, ...upcoming];
+
+    const accountProfileIds = new Set(
+      store.profiles.filter((p) => p.accountId === account.id).map((p) => p.id)
+    );
+    const accountHistory = store.watchHistory.filter((h) => accountProfileIds.has(h.profileId));
+    const accountRatings = store.ratings.filter((r) => r.accountId === account.id);
+    const accountComments = store.comments.filter((c) => c.accountId === account.id);
+    const accountIssues = store.userIssues.filter((i) => i.accountId === account.id);
+    const sevenDaysAgo = Date.now() - 7 * 86400_000;
+    const recentActivity7d = store.libraryActivity.filter(
+      (a) => a.accountId === account.id && a.timestamp >= sevenDaysAgo
+    ).length;
+
+    const totalWatchSessions = accountHistory.length;
+    const completedSessions = accountHistory.filter((h) => h.completed).length;
+    const completionRate = totalWatchSessions > 0 ? Math.round((completedSessions / totalWatchSessions) * 100) : 0;
+    const totalViews = allMedia.reduce((sum, m) => sum + (m.viewCount ?? 0), 0);
+    const totalRatings = accountRatings.length;
+    const averageRating =
+      totalRatings > 0
+        ? Math.round((accountRatings.reduce((sum, r) => sum + r.rating, 0) / totalRatings) * 10) / 10
+        : null;
+
+    const totalEpisodes =
+      SERIES_EPISODES.length + store.episodes.filter((ep) => ep.accountId === account.id).length;
+
+    const topWatched = released
+      .map((item) => {
+        const sessions = accountHistory.filter((h) => h.mediaId === item.id);
+        const completed = sessions.filter((h) => h.completed).length;
+        return {
+          id: item.id,
+          title: item.title,
+          mediaType: item.mediaType,
+          maturityRating: item.maturityRating,
+          backdropUrl: item.backdropUrl,
+          viewCount: item.viewCount ?? 0,
+          watchSessions: sessions.length,
+          completionRate: sessions.length > 0 ? Math.round((completed / sessions.length) * 100) : 0,
+        };
+      })
+      .sort((a, b) => b.viewCount - a.viewCount || b.watchSessions - a.watchSessions)
+      .slice(0, 6);
+
+    const topRated = allMedia
+      .map((item) => {
+        const rs = summarizeRatingsForMedia(store, account.id, item.id, '');
+        return {
+          id: item.id,
+          title: item.title,
+          mediaType: item.mediaType,
+          maturityRating: item.maturityRating,
+          backdropUrl: item.backdropUrl,
+          averageRating: rs.averageRating ?? 0,
+          ratingCount: rs.ratingCount,
+        };
+      })
+      .filter((x) => x.ratingCount > 0)
+      .sort((a, b) => b.averageRating - a.averageRating || b.ratingCount - a.ratingCount)
+      .slice(0, 6);
+
+    const genreMap = new Map<string, { titleCount: number; viewCount: number }>();
+    for (const item of released) {
+      for (const g of item.genres) {
+        const cur = genreMap.get(g) ?? { titleCount: 0, viewCount: 0 };
+        cur.titleCount += 1;
+        cur.viewCount += item.viewCount ?? 0;
+        genreMap.set(g, cur);
+      }
+    }
+    const maxGenreViews = Math.max(1, ...Array.from(genreMap.values()).map((v) => v.viewCount));
+    const genreBreakdown = Array.from(genreMap.entries())
+      .map(([genre, stats]) => ({
+        genre,
+        titleCount: stats.titleCount,
+        viewCount: stats.viewCount,
+        sharePercent: Math.round((stats.viewCount / maxGenreViews) * 100),
+      }))
+      .sort((a, b) => b.viewCount - a.viewCount);
+
+    res.json({
+      summary: {
+        totalTitles: allMedia.length,
+        moviesCount: allMedia.filter((m) => m.mediaType === 'movie').length,
+        showsCount: allMedia.filter((m) => m.mediaType === 'show').length,
+        upcomingCount: upcoming.length,
+        customCount: allMedia.filter((m) => m.isCustom).length,
+        totalEpisodes,
+        totalViews,
+        totalWatchSessions,
+        completedSessions,
+        completionRate,
+        averageRating,
+        totalRatings,
+        totalComments: accountComments.length,
+        flaggedComments: accountComments.filter((c) => c.flaggedByProfileIds.length > 0).length,
+        openIssues: accountIssues.filter((i) => i.status === 'open').length,
+        recentActivity7d,
+      },
+      topWatched,
+      topRated,
+      genreBreakdown,
+    });
   });
 
   app.use('/api', (_req: Request, res: Response) => {

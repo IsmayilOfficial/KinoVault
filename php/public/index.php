@@ -363,6 +363,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to delete comment.';
+    } elseif ($action === 'admin_create_episode' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $res = CatalogController::createEpisode($userId, $active, $mediaId, $_POST, $mediaRoot);
+        if ($res['ok']) {
+            header('Location: /?action=detail&id=' . urlencode($mediaId) . '#episodes');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to add episode.';
+    } elseif ($action === 'admin_delete_episode' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaId = trim((string)($_POST['media_id'] ?? ''));
+        $episodeId = trim((string)($_POST['episode_id'] ?? ''));
+        $res = CatalogController::deleteEpisode($userId, $active, $mediaId, $episodeId);
+        if ($res['ok']) {
+            header('Location: /?action=detail&id=' . urlencode($mediaId) . '#episodes');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to delete episode.';
     }
 }
 
@@ -566,6 +593,33 @@ if ($action === 'comments' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson
     }
     $mediaId = trim((string)($_GET['id'] ?? ''));
     $res = CatalogController::listCommentsForMedia($userId, $activeProfile, $mediaId);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
+if ($action === 'episodes' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $mediaId = trim((string)($_GET['id'] ?? ''));
+    $res = CatalogController::listEpisodesForMedia($activeProfile, $mediaId);
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
+if ($action === 'admin_analytics' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $res = CatalogController::getAdminAnalytics($userId, $activeProfile);
     http_response_code((int)$res['status']);
     echo json_encode($res);
     exit;
@@ -1622,6 +1676,42 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
           </div>
         <?php endif; ?>
       </section>
+
+      <!-- Admin View & Rating Analytics Summary -->
+      <?php $analyticsData = CatalogController::getAdminAnalytics($userId, $activeProfile); ?>
+      <?php if (!empty($analyticsData['ok'])): ?>
+        <?php $asum = $analyticsData['summary']; ?>
+        <section class="admin-panel" id="admin-analytics">
+          <h2 class="section-title" style="margin-top:0;">
+            Library Analytics
+            <span class="section-pill"><?= (int)$asum['total_titles'] ?> titles · <?= (int)$asum['total_episodes'] ?> episodes</span>
+          </h2>
+          <div class="admin-grid" style="margin-bottom:16px;">
+            <div class="activity-row">
+              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Total Views</div>
+              <div style="font-size:22px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;"><?= number_format((int)$asum['total_views']) ?></div>
+            </div>
+            <div class="activity-row">
+              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Completion Rate</div>
+              <div style="font-size:22px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums;"><?= (int)$asum['completion_rate'] ?>%</div>
+            </div>
+            <div class="activity-row">
+              <div style="font-size:11px;color:#9CA3AF;text-transform:uppercase;letter-spacing:0.06em;">Avg Household Rating</div>
+              <div style="font-size:22px;font-weight:700;color:#FBBF24;font-variant-numeric:tabular-nums;"><?= $asum['average_rating'] !== null ? number_format((float)$asum['average_rating'], 1) . ' / 5' : '—' ?></div>
+            </div>
+          </div>
+          <?php if (!empty($analyticsData['top_watched'])): ?>
+            <div class="activity-list">
+              <?php foreach ($analyticsData['top_watched'] as $tw): ?>
+                <div class="activity-row" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+                  <strong><?= Security::e((string)$tw['title']) ?></strong>
+                  <span style="color:#9CA3AF;font-size:12px;font-variant-numeric:tabular-nums;"><?= number_format((int)$tw['view_count']) ?> views</span>
+                </div>
+              <?php endforeach; ?>
+            </div>
+          <?php endif; ?>
+        </section>
+      <?php endif; ?>
     <?php endif; ?>
 
     <!-- Viewer Support & Issue Reporting Section (All Active Profiles) -->

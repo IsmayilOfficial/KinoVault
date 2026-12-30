@@ -1333,5 +1333,295 @@ final class CatalogController
             return ['ok' => false, 'status' => 500, 'error' => 'Failed to delete comment.'];
         }
     }
-}
 
+    public static function listEpisodesForMedia(array $profile, string $mediaId): array
+    {
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.', 'episodes' => [], 'seasons' => [], 'next_episode' => null];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.', 'episodes' => [], 'seasons' => [], 'next_episode' => null];
+        }
+
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare(
+            'SELECT e.*,
+                    COALESCE(ep.position_seconds, 0) AS progress_seconds,
+                    COALESCE(ep.completed, 0) AS completed
+             FROM media_episodes e
+             LEFT JOIN episode_progress ep
+               ON ep.episode_id = e.id AND ep.profile_id = ?
+             WHERE e.media_id = ?
+             ORDER BY e.season_number ASC, e.episode_number ASC'
+        );
+        $stmt->execute([(string)$profile['id'], $mediaId]);
+        $episodes = $stmt->fetchAll() ?: [];
+
+        $seasons = [];
+        $inProgress = null;
+        $firstUnwatched = null;
+        foreach ($episodes as $ep) {
+            $s = (int)$ep['season_number'];
+            if (!in_array($s, $seasons, true)) {
+                $seasons[] = $s;
+            }
+            $done = (int)($ep['completed'] ?? 0) === 1;
+            $pos = (int)($ep['progress_seconds'] ?? 0);
+            if ($inProgress === null && $pos > 0 && !$done) {
+                $inProgress = $ep;
+            }
+            if ($firstUnwatched === null && !$done) {
+                $firstUnwatched = $ep;
+            }
+        }
+        sort($seasons);
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'media_id' => $mediaId,
+            'seasons' => $seasons,
+            'episodes' => $episodes,
+            'next_episode' => $inProgress ?? $firstUnwatched ?? ($episodes[0] ?? null),
+        ];
+    }
+
+    public static function createEpisode(string $userId, array $profile, string $mediaId, array $input, string $mediaRoot = ''): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media || ($media['media_type'] ?? '') !== 'show') {
+            return ['ok' => false, 'status' => 404, 'error' => 'Series not found.'];
+        }
+
+        $seasonNumber = max(1, min(50, (int)($input['season_number'] ?? 1)));
+        $episodeNumber = max(1, min(200, (int)($input['episode_number'] ?? 1)));
+        $title = mb_substr(trim(strip_tags((string)($input['title'] ?? ''))), 0, 120);
+        if (mb_strlen($title) < 2) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Episode title must be at least 2 characters.'];
+        }
+        $synopsis = mb_substr(trim(strip_tags((string)($input['synopsis'] ?? ''))), 0, 600);
+        if ($synopsis === '') {
+            $synopsis = "Season {$seasonNumber}, Episode {$episodeNumber} of {$media['title']}.";
+        }
+        $durationLabel = mb_substr(trim(strip_tags((string)($input['duration_label'] ?? '48m'))) ?: '48m', 0, 24);
+        $durationSeconds = max(5, min(36000, (int)($input['duration_seconds'] ?? 24)));
+        $introStart = isset($input['intro_start_sec']) && $input['intro_start_sec'] !== ''
+            ? max(0, min($durationSeconds, (int)$input['intro_start_sec']))
+            : 2;
+        $introEnd = isset($input['intro_end_sec']) && $input['intro_end_sec'] !== ''
+            ? max($introStart, min($durationSeconds, (int)$input['intro_end_sec']))
+            : min($durationSeconds, 7);
+        $recapEnd = isset($input['recap_end_sec']) && (int)$input['recap_end_sec'] > 0
+            ? min($durationSeconds, (int)$input['recap_end_sec'])
+            : null;
+
+        $thumbnailUrl = (string)$media['backdrop_url'];
+        $rawThumb = trim((string)($input['thumbnail_url'] ?? ''));
+        if ($rawThumb !== '') {
+            $checked = Security::validateCoverBackdropUrl($rawThumb);
+            if ($checked === null) {
+                return ['ok' => false, 'status' => 400, 'error' => 'Thumbnail URL must be a valid https:// link or studio path.'];
+            }
+            $thumbnailUrl = $checked;
+        }
+
+        $mediaFilename = !empty($media['media_filename']) ? (string)$media['media_filename'] : null;
+        $candidate = basename(trim((string)($input['media_filename'] ?? '')));
+        if ($candidate !== '' && preg_match('/\.(mp4|webm)$/i', $candidate)) {
+            if ($mediaRoot === '' || Security::resolveSafeMediaPath($mediaRoot, $candidate) !== null) {
+                $mediaFilename = $candidate;
+            }
+        }
+
+        $epId = 'ep-' . bin2hex(random_bytes(6));
+        $pdo = Database::connection();
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'INSERT INTO media_episodes
+                 (id, media_id, season_number, episode_number, title, synopsis, duration_label, duration_seconds,
+                  thumbnail_url, media_filename, intro_start_sec, intro_end_sec, recap_end_sec, is_custom)
+                 VALUES
+                 (:id, :mid, :s, :e, :title, :syn, :dlabel, :dsec, :thumb, :file, :istart, :iend, :rend, 1)'
+            )->execute([
+                ':id' => $epId,
+                ':mid' => $mediaId,
+                ':s' => $seasonNumber,
+                ':e' => $episodeNumber,
+                ':title' => $title,
+                ':syn' => $synopsis,
+                ':dlabel' => $durationLabel,
+                ':dsec' => $durationSeconds,
+                ':thumb' => mb_substr($thumbnailUrl, 0, 512),
+                ':file' => $mediaFilename,
+                ':istart' => $introStart,
+                ':iend' => $introEnd,
+                ':rend' => $recapEnd,
+            ]);
+
+            self::recordMediaActivity(
+                $pdo,
+                $userId,
+                (string)($profile['name'] ?? 'Admin'),
+                'updated',
+                $mediaId,
+                (string)$media['title'],
+                "Added S{$seasonNumber} E{$episodeNumber} \"{$title}\" to \"{$media['title']}\".",
+                [['field' => 'episode', 'label' => 'Episode Added', 'previousValue' => '—', 'nextValue' => "S{$seasonNumber} E{$episodeNumber}: {$title}"]],
+                false,
+                null,
+                null
+            );
+            $pdo->commit();
+            return ['ok' => true, 'status' => 201, 'episode_id' => $epId];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to save episode (verify season/episode number is unique).'];
+        }
+    }
+
+    public static function deleteEpisode(string $userId, array $profile, string $mediaId, string $episodeId): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT * FROM media_episodes WHERE id = ? AND media_id = ? AND is_custom = 1 LIMIT 1');
+        $stmt->execute([$episodeId, $mediaId]);
+        $ep = $stmt->fetch();
+        if (!$ep) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Custom episode not found.'];
+        }
+        $media = self::findById($mediaId);
+        $pdo->prepare('DELETE FROM media_episodes WHERE id = ? AND media_id = ? AND is_custom = 1')->execute([$episodeId, $mediaId]);
+
+        self::recordMediaActivity(
+            $pdo,
+            $userId,
+            (string)($profile['name'] ?? 'Admin'),
+            'updated',
+            $mediaId,
+            (string)($media['title'] ?? $mediaId),
+            "Removed S{$ep['season_number']} E{$ep['episode_number']} \"{$ep['title']}\".",
+            [['field' => 'episode', 'label' => 'Episode Removed', 'previousValue' => "S{$ep['season_number']} E{$ep['episode_number']}: {$ep['title']}", 'nextValue' => 'Deleted']],
+            false,
+            null,
+            null
+        );
+        return ['ok' => true, 'status' => 200];
+    }
+
+    public static function getAdminAnalytics(string $userId, array $profile): array
+    {
+        if ((int)($profile['is_primary'] ?? 0) !== 1 || (int)($profile['is_kids'] ?? 0) === 1) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Primary household admin profile required.'];
+        }
+        $pdo = Database::connection();
+
+        $summaryRow = $pdo->query(
+            'SELECT
+                COUNT(*) AS total_titles,
+                SUM(CASE WHEN media_type = "movie" THEN 1 ELSE 0 END) AS movies_count,
+                SUM(CASE WHEN media_type = "show" THEN 1 ELSE 0 END) AS shows_count,
+                SUM(CASE WHEN is_upcoming = 1 THEN 1 ELSE 0 END) AS upcoming_count,
+                SUM(CASE WHEN is_custom = 1 THEN 1 ELSE 0 END) AS custom_count,
+                COALESCE(SUM(view_count), 0) AS total_views
+             FROM media_items'
+        )->fetch() ?: [];
+
+        $totalEpisodes = (int)$pdo->query('SELECT COUNT(*) FROM media_episodes')->fetchColumn();
+
+        $whStmt = $pdo->prepare(
+            'SELECT COUNT(*) AS total_sessions, COALESCE(SUM(wh.completed), 0) AS completed_sessions
+             FROM watch_history wh
+             INNER JOIN user_profiles p ON p.id = wh.profile_id
+             WHERE p.user_id = ?'
+        );
+        $whStmt->execute([$userId]);
+        $whRow = $whStmt->fetch() ?: ['total_sessions' => 0, 'completed_sessions' => 0];
+        $totalSessions = (int)$whRow['total_sessions'];
+        $completedSessions = (int)$whRow['completed_sessions'];
+
+        $ratStmt = $pdo->prepare('SELECT COUNT(*) AS cnt, ROUND(AVG(rating), 1) AS avg_rating FROM media_ratings WHERE user_id = ?');
+        $ratStmt->execute([$userId]);
+        $ratRow = $ratStmt->fetch() ?: ['cnt' => 0, 'avg_rating' => null];
+
+        $cmtStmt = $pdo->prepare('SELECT COUNT(*) FROM media_comments WHERE user_id = ?');
+        $cmtStmt->execute([$userId]);
+        $totalComments = (int)$cmtStmt->fetchColumn();
+
+        $flagStmt = $pdo->prepare(
+            'SELECT COUNT(DISTINCT c.id) FROM media_comments c
+             INNER JOIN media_comment_flags f ON f.comment_id = c.id
+             WHERE c.user_id = ?'
+        );
+        $flagStmt->execute([$userId]);
+        $flaggedComments = (int)$flagStmt->fetchColumn();
+
+        $issueStmt = $pdo->prepare("SELECT COUNT(*) FROM user_issues WHERE user_id = ? AND status = 'open'");
+        $issueStmt->execute([$userId]);
+        $openIssues = (int)$issueStmt->fetchColumn();
+
+        $topWatched = $pdo->query(
+            'SELECT id, title, media_type, maturity_rating, backdrop_url, view_count
+             FROM media_items
+             WHERE is_upcoming = 0
+             ORDER BY view_count DESC
+             LIMIT 6'
+        )->fetchAll() ?: [];
+
+        $topRatedStmt = $pdo->prepare(
+            'SELECT m.id, m.title, m.media_type, m.maturity_rating, m.backdrop_url,
+                    ROUND(AVG(r.rating), 1) AS average_rating, COUNT(r.rating) AS rating_count
+             FROM media_ratings r
+             INNER JOIN media_items m ON m.id = r.media_id
+             WHERE r.user_id = ?
+             GROUP BY m.id, m.title, m.media_type, m.maturity_rating, m.backdrop_url
+             ORDER BY average_rating DESC, rating_count DESC
+             LIMIT 6'
+        );
+        $topRatedStmt->execute([$userId]);
+        $topRated = $topRatedStmt->fetchAll() ?: [];
+
+        $genres = $pdo->query(
+            'SELECT g.name AS genre, COUNT(DISTINCT m.id) AS title_count, COALESCE(SUM(m.view_count), 0) AS view_count
+             FROM genres g
+             INNER JOIN media_genres mg ON mg.genre_id = g.id
+             INNER JOIN media_items m ON m.id = mg.media_id
+             WHERE m.is_upcoming = 0
+             GROUP BY g.id, g.name
+             ORDER BY view_count DESC'
+        )->fetchAll() ?: [];
+
+        return [
+            'ok' => true,
+            'status' => 200,
+            'summary' => [
+                'total_titles' => (int)($summaryRow['total_titles'] ?? 0),
+                'movies_count' => (int)($summaryRow['movies_count'] ?? 0),
+                'shows_count' => (int)($summaryRow['shows_count'] ?? 0),
+                'upcoming_count' => (int)($summaryRow['upcoming_count'] ?? 0),
+                'custom_count' => (int)($summaryRow['custom_count'] ?? 0),
+                'total_episodes' => $totalEpisodes,
+                'total_views' => (int)($summaryRow['total_views'] ?? 0),
+                'total_watch_sessions' => $totalSessions,
+                'completed_sessions' => $completedSessions,
+                'completion_rate' => $totalSessions > 0 ? (int)round(($completedSessions / $totalSessions) * 100) : 0,
+                'average_rating' => $ratRow['avg_rating'] !== null ? (float)$ratRow['avg_rating'] : null,
+                'total_ratings' => (int)($ratRow['cnt'] ?? 0),
+                'total_comments' => $totalComments,
+                'flagged_comments' => $flaggedComments,
+                'open_issues' => $openIssues,
+            ],
+            'top_watched' => $topWatched,
+            'top_rated' => $topRated,
+            'genre_breakdown' => $genres,
+        ];
+    }
+}

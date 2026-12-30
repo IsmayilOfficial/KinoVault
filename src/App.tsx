@@ -6,6 +6,7 @@ import { BrowseSavedBar, type SavedBrowseFilter } from './components/BrowseSaved
 import { CinemaCard } from './components/CinemaCard';
 import { CinemaRow } from './components/CinemaRow';
 import { HeroBanner } from './components/HeroBanner';
+import { MyListView } from './components/MyListView';
 import { Navbar, type BrowsePreset, type NavSection } from './components/Navbar';
 import { ProfileGate } from './components/ProfileGate';
 import { ProfileHistoryView } from './components/ProfileHistoryView';
@@ -19,6 +20,8 @@ import type {
   AuthStateResponse,
   CatalogResponse,
   CatalogSort,
+  EpisodeItem,
+  MediaEpisodesResponse,
   MediaItem,
   ReleaseStatus,
   UpcomingCatalogResponse,
@@ -59,6 +62,8 @@ export default function App() {
 
   const [detailItem, setDetailItem] = useState<MediaItem | null>(null);
   const [playingItem, setPlayingItem] = useState<MediaItem | null>(null);
+  const [playingEpisode, setPlayingEpisode] = useState<EpisodeItem | null>(null);
+  const [playingEpisodes, setPlayingEpisodes] = useState<EpisodeItem[]>([]);
   const [supportModalState, setSupportModalState] = useState<{
     open: boolean;
     preselectedMedia: MediaItem | null;
@@ -423,6 +428,8 @@ export default function App() {
     }
     setActiveProfile(null);
     setPlayingItem(null);
+    setPlayingEpisode(null);
+    setPlayingEpisodes([]);
     setDetailItem(null);
     setSupportModalState({ open: false, preselectedMedia: null });
     setUpcomingItems([]);
@@ -467,13 +474,55 @@ export default function App() {
     }
   }
 
-  function handleProgressUpdated(mediaId: string, positionSeconds: number) {
+  const handlePlayMedia = useCallback(
+    (item: MediaItem, episode?: EpisodeItem | null, allEpisodes?: EpisodeItem[]) => {
+      setPlayingItem(item);
+      setPlayingEpisode(episode ?? null);
+      if (allEpisodes && allEpisodes.length > 0) {
+        setPlayingEpisodes(allEpisodes);
+      } else {
+        setPlayingEpisodes([]);
+        if (episode) {
+          void apiRequest<MediaEpisodesResponse>(
+            `/api/media/${encodeURIComponent(item.id)}/episodes`
+          )
+            .then((res) => {
+              setPlayingEpisodes(res.episodes);
+            })
+            .catch(() => {
+              // Ignore silent preload failures
+            });
+        }
+      }
+    },
+    []
+  );
+
+  function handleProgressUpdated(
+    mediaId: string,
+    positionSeconds: number,
+    episodeId?: string | null
+  ) {
     const updateList = (list: MediaItem[]) =>
       list.map((m) =>
         m.id === mediaId ? { ...m, progressSeconds: positionSeconds, lastWatchedAt: Date.now() } : m
       );
     setCatalog(updateList);
     setBrowseItems(updateList);
+    if (episodeId) {
+      setPlayingEpisodes((prev) =>
+        prev.map((ep) =>
+          ep.id === episodeId
+            ? {
+                ...ep,
+                progressSeconds: positionSeconds,
+                completed: positionSeconds >= Math.max(10, ep.durationSeconds - 3),
+                lastWatchedAt: Date.now(),
+              }
+            : ep
+        )
+      );
+    }
   }
 
   function handleRatingUpdated(mediaId: string, averageRating: number | null, ratingCount: number) {
@@ -695,6 +744,13 @@ export default function App() {
     );
   }, [catalog]);
 
+  const nextEpisode = useMemo(() => {
+    if (!playingEpisode || playingEpisodes.length === 0) return null;
+    const idx = playingEpisodes.findIndex((ep) => ep.id === playingEpisode.id);
+    if (idx === -1 || idx + 1 >= playingEpisodes.length) return null;
+    return playingEpisodes[idx + 1];
+  }, [playingEpisode, playingEpisodes]);
+
   const nextUpItem = useMemo(() => {
     if (!playingItem) return null;
     const candidates = catalog.filter((c) => c.id !== playingItem.id && !c.isUpcoming);
@@ -778,7 +834,7 @@ export default function App() {
         {section === 'admin' && isPrimaryAdmin ? (
           <AdminStudioView
             onCatalogChanged={loadCatalog}
-            onPlayMedia={setPlayingItem}
+            onPlayMedia={(item) => handlePlayMedia(item)}
             openIssuesNonce={adminIssuesNonce}
             externalIssueCounts={adminIssueCounts}
             onIssueCountsChanged={setAdminIssueCounts}
@@ -795,7 +851,7 @@ export default function App() {
               setAccount(updatedAccount);
               setProfiles((prev) => prev.map((p) => (p.id === updatedProfile.id ? updatedProfile : p)));
             }}
-            onPlayMedia={setPlayingItem}
+            onPlayMedia={handlePlayMedia}
             onBrowse={() => setSection('browse')}
           />
         ) : section === 'browse' ? (
@@ -1206,47 +1262,16 @@ export default function App() {
             )}
           </section>
         ) : section === 'watchlist' ? (
-          <section className="max-w-[1440px] mx-auto px-6 sm:px-10 pt-28 pb-20">
-            <div className="mb-8 border-b border-white/10 pb-5">
-              <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5">
-                My List
-              </h1>
-              <p className="text-sm text-[#9CA3AF]">
-                Saved films and shows for {activeProfile.name} · {myListItems.length} title{myListItems.length === 1 ? '' : 's'}
-              </p>
-            </div>
-
-            {myListItems.length === 0 ? (
-              <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl">
-                <Film className="w-8 h-8 text-[#6B7280] mx-auto mb-3" />
-                <p className="text-sm text-white font-medium mb-1">Your list is empty</p>
-                <p className="text-xs text-[#9CA3AF] mb-5">
-                  Add films or shows from Home or Browse to queue them for later viewing.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setSection('browse')}
-                  className="px-5 py-2.5 bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white rounded-lg"
-                >
-                  Explore Library
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                {myListItems.map((item) => (
-                  <CinemaCard
-                    key={item.id}
-                    item={item}
-                    onPlay={setPlayingItem}
-                    onMoreInfo={setDetailItem}
-                    onToggleWatchlist={handleToggleWatchlist}
-                    onToggleFavorite={handleToggleFavorite}
-                    maxRating={activeProfile.maxRating}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
+          <MyListView
+            profileName={activeProfile.name}
+            maxRating={activeProfile.maxRating}
+            items={myListItems}
+            onPlay={(item) => handlePlayMedia(item)}
+            onMoreInfo={setDetailItem}
+            onToggleWatchlist={handleToggleWatchlist}
+            onToggleFavorite={handleToggleFavorite}
+            onExplore={() => setSection('browse')}
+          />
         ) : (
           <div className="pb-20">
             {heroItem && (
@@ -1374,7 +1399,7 @@ export default function App() {
           item={detailItem}
           catalogItems={[...catalog, ...upcomingItems]}
           onClose={() => setDetailItem(null)}
-          onPlay={setPlayingItem}
+          onPlay={handlePlayMedia}
           onToggleWatchlist={handleToggleWatchlist}
           onReportIssue={(item) => setSupportModalState({ open: true, preselectedMedia: item })}
           onSelectRelated={(rel) => setDetailItem(rel)}
@@ -1385,12 +1410,22 @@ export default function App() {
       {playingItem && (
         <VideoPlayerModal
           item={playingItem}
+          episode={playingEpisode}
+          nextEpisode={nextEpisode}
           nextItem={nextUpItem}
-          onClose={() => setPlayingItem(null)}
+          profileId={activeProfile.id}
+          onClose={() => {
+            setPlayingItem(null);
+            setPlayingEpisode(null);
+            setPlayingEpisodes([]);
+          }}
           onProgressUpdated={handleProgressUpdated}
-          onPlayNext={(next) => setPlayingItem(next)}
+          onPlayNext={(next) => handlePlayMedia(next)}
+          onPlayEpisode={(item, ep) => handlePlayMedia(item, ep, playingEpisodes)}
           onReportIssue={(item) => {
             setPlayingItem(null);
+            setPlayingEpisode(null);
+            setPlayingEpisodes([]);
             setSupportModalState({ open: true, preselectedMedia: item });
           }}
         />

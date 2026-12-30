@@ -1,27 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Edit3,
-  Eye,
-  Film,
-  Flag,
-  History,
-  ImageOff,
-  ImagePlus,
-  LifeBuoy,
-  Loader2,
-  Play,
-  Plus,
-  Search,
-  Sparkles,
-  Trash2,
-  Upload,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { BarChart3, Film, Flag, History, LifeBuoy } from 'lucide-react';
 import { ApiError, apiRequest, apiUploadBinary } from '../lib/api';
 import type {
+  AdminAnalyticsResponse,
   AdminCommentsResponse,
   AdminMediaItemSummary,
   AdminMediaOverviewResponse,
@@ -38,19 +19,19 @@ import type {
   UserIssuesResponse,
 } from '../types';
 import { AdminActivityTab, type ActivityFilterAction } from './admin/AdminActivityTab';
+import { AdminAnalyticsTab } from './admin/AdminAnalyticsTab';
 import {
   AdminIssuesTab,
   type IssueCountsSummary,
   type IssueFilterStatus,
 } from './admin/AdminIssuesTab';
+import { AdminLibraryTab } from './admin/AdminLibraryTab';
 import { AdminModerationTab, type ModerationFilter } from './admin/AdminModerationTab';
 import {
   AUDIO_LANGUAGE_PRESETS,
   ConfirmDialog,
   formatDurationHuman,
   formatIssueStatus,
-  HighlightMatch,
-  parseCoverPreviewUrl,
   SUBTITLE_PRESETS,
 } from './admin/adminUtils';
 
@@ -62,7 +43,7 @@ interface AdminStudioViewProps {
   onIssueCountsChanged?: (counts: IssueCountsSummary) => void;
 }
 
-type AdminTab = 'library' | 'moderation' | 'issues' | 'activity';
+type AdminTab = 'library' | 'analytics' | 'moderation' | 'issues' | 'activity';
 
 const EMPTY_ACTIVITY_COUNTS: MediaActivityCounts = {
   all: 0,
@@ -89,11 +70,12 @@ export function AdminStudioView({
   const [saving, setSaving] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingCover, setUploadingCover] = useState(false);
-  const [coverPreviewStatus, setCoverPreviewStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
-  const [coverDimensions, setCoverDimensions] = useState<{ width: number; height: number } | null>(null);
-  const coverImgRef = useRef<HTMLImageElement | null>(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+
+  // Analytics State
+  const [analytics, setAnalytics] = useState<AdminAnalyticsResponse | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
 
   // Issues & Feedback Resolution State
   const [issues, setIssues] = useState<UserIssueItem[]>([]);
@@ -127,6 +109,7 @@ export function AdminStudioView({
   const [confirmDeleteMedia, setConfirmDeleteMedia] = useState<AdminMediaItemSummary | null>(null);
   const [deletingMedia, setDeletingMedia] = useState(false);
 
+  // Publish / Edit Form State
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
   const [mediaType, setMediaType] = useState<MediaType>('movie');
@@ -166,6 +149,18 @@ export function AdminStudioView({
       setError(err instanceof ApiError ? err.message : 'Unable to load Admin Studio catalog.');
     } finally {
       setLoading(false);
+    }
+  }, []);
+
+  const loadAnalytics = useCallback(async () => {
+    setAnalyticsLoading(true);
+    try {
+      const res = await apiRequest<AdminAnalyticsResponse>('/api/admin/analytics');
+      setAnalytics(res);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to load library analytics.');
+    } finally {
+      setAnalyticsLoading(false);
     }
   }, []);
 
@@ -242,6 +237,7 @@ export function AdminStudioView({
 
   useEffect(() => {
     void loadOverview();
+    void loadAnalytics();
     void loadIssues('all', '');
     void loadActivity('all', '');
     void loadModComments('all', '');
@@ -288,28 +284,6 @@ export function AdminStudioView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [externalIssueCounts]);
-
-  const parsedCoverPreview = parseCoverPreviewUrl(backdropUrl);
-  const validCoverSrc = parsedCoverPreview.status === 'valid' ? parsedCoverPreview.src : null;
-
-  useEffect(() => {
-    setCoverDimensions(null);
-    if (!validCoverSrc) {
-      setCoverPreviewStatus('idle');
-      return;
-    }
-    const imgEl = coverImgRef.current;
-    if (imgEl && imgEl.complete) {
-      if (imgEl.naturalWidth > 0) {
-        setCoverPreviewStatus('loaded');
-        setCoverDimensions({ width: imgEl.naturalWidth, height: imgEl.naturalHeight });
-      } else {
-        setCoverPreviewStatus('error');
-      }
-      return;
-    }
-    setCoverPreviewStatus('loading');
-  }, [validCoverSrc]);
 
   function resetForm(data: AdminMediaOverviewResponse | null = overview) {
     setEditingId(null);
@@ -384,7 +358,6 @@ export function AdminStudioView({
       return;
     }
 
-    // Read natural video duration locally before uploading
     const probeUrl = URL.createObjectURL(file);
     const probeVideo = document.createElement('video');
     probeVideo.preload = 'metadata';
@@ -495,7 +468,12 @@ export function AdminStudioView({
         setSuccess(`Published "${title}" to KinoVault.`);
       }
       resetForm();
-      await Promise.all([loadOverview(), onCatalogChanged(), loadActivity(activityFilter, activitySearch)]);
+      await Promise.all([
+        loadOverview(),
+        loadAnalytics(),
+        onCatalogChanged(),
+        loadActivity(activityFilter, activitySearch),
+      ]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save video.');
     } finally {
@@ -514,7 +492,12 @@ export function AdminStudioView({
       }
       setSuccess(`Removed "${item.title}" from the catalog.`);
       setConfirmDeleteMedia(null);
-      await Promise.all([loadOverview(), onCatalogChanged(), loadActivity(activityFilter, activitySearch)]);
+      await Promise.all([
+        loadOverview(),
+        loadAnalytics(),
+        onCatalogChanged(),
+        loadActivity(activityFilter, activitySearch),
+      ]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete title.');
     } finally {
@@ -529,7 +512,11 @@ export function AdminStudioView({
     try {
       await apiRequest(`/api/admin/comments/${encodeURIComponent(comment.id)}`, { method: 'DELETE' });
       setSuccess(`Moderated and deleted comment by ${comment.profileName} on "${comment.mediaTitle}".`);
-      await Promise.all([loadModComments(modFilter, modSearch), loadActivity(activityFilter, activitySearch)]);
+      await Promise.all([
+        loadModComments(modFilter, modSearch),
+        loadAnalytics(),
+        loadActivity(activityFilter, activitySearch),
+      ]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete comment.');
     } finally {
@@ -563,7 +550,7 @@ export function AdminStudioView({
         },
       });
       setSuccess(`Updated "${issue.subject}" (${formatIssueStatus(nextStatus)}).`);
-      await loadIssues(issueFilter, issueSearch);
+      await Promise.all([loadIssues(issueFilter, issueSearch), loadAnalytics()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to update issue ticket.');
     } finally {
@@ -578,7 +565,7 @@ export function AdminStudioView({
     try {
       await apiRequest(`/api/admin/issues/${encodeURIComponent(issue.id)}`, { method: 'DELETE' });
       setSuccess(`Deleted ticket "${issue.subject}".`);
-      await loadIssues(issueFilter, issueSearch);
+      await Promise.all([loadIssues(issueFilter, issueSearch), loadAnalytics()]);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete issue ticket.');
     } finally {
@@ -612,24 +599,6 @@ export function AdminStudioView({
 
   const customItems = (overview?.items ?? []).filter((item) => item.isCustom);
   const builtInCount = (overview?.items ?? []).filter((item) => !item.isCustom).length;
-  const isCuratedBackdrop = (overview?.curatedBackdrops ?? []).some((b) => b.url === backdropUrl);
-
-  const searchTokens = librarySearch
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
-  const baseLibraryItems =
-    libraryScope === 'custom'
-      ? customItems
-      : [...customItems, ...(overview?.items ?? []).filter((item) => !item.isCustom)];
-  const filteredLibraryItems =
-    searchTokens.length === 0
-      ? baseLibraryItems
-      : baseLibraryItems.filter((item) => {
-          const searchable = `${item.title} ${item.director} ${item.genres.join(' ')}`.toLowerCase();
-          return searchTokens.every((token) => searchable.includes(token));
-        });
 
   return (
     <section className="max-w-[1440px] mx-auto px-6 sm:px-10 pt-28 pb-20 space-y-8">
@@ -642,20 +611,24 @@ export function AdminStudioView({
           <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5 [text-wrap:balance]">
             {activeTab === 'library'
               ? 'Upload Videos, Cover Artwork & Metadata'
-              : activeTab === 'moderation'
-                ? 'Comment Moderation & Safety'
-                : activeTab === 'issues'
-                  ? 'Resolve Viewer Issues & Feedback'
-                  : 'Library Activity Log'}
+              : activeTab === 'analytics'
+                ? 'Library Views & Rating Analytics'
+                : activeTab === 'moderation'
+                  ? 'Comment Moderation & Safety'
+                  : activeTab === 'issues'
+                    ? 'Resolve Viewer Issues & Feedback'
+                    : 'Library Activity Log'}
           </h1>
           <p className="text-sm text-[#9CA3AF]">
             {activeTab === 'library'
-              ? 'Publish films or series with video explanations, https:// cover URLs or uploads, audio languages, subtitles, and maturity classifications.'
-              : activeTab === 'moderation'
-                ? 'Review household comments and flagged posts across the catalog. Every deletion is confirmed and recorded in the Activity Log.'
-                : activeTab === 'issues'
-                  ? 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'
-                  : 'Audit every metadata update, cover image swap, video upload, comment moderation, publication, and deletion with timestamps and administrator account IDs.'}
+              ? 'Publish films or series with episodes, video explanations, https:// cover URLs or uploads, audio languages, subtitles, and maturity ratings.'
+              : activeTab === 'analytics'
+                ? 'Monitor most-watched films and series, completion rates, household ratings, genre distribution, and open moderation tasks.'
+                : activeTab === 'moderation'
+                  ? 'Review household comments and flagged posts across the catalog. Every deletion is confirmed and recorded in the Activity Log.'
+                  : activeTab === 'issues'
+                    ? 'Review playback reports, subtitle requests, and viewer questions from household profiles and post official replies.'
+                    : 'Audit every metadata update, cover image swap, video upload, episode change, comment moderation, publication, and deletion.'}
           </p>
         </div>
 
@@ -681,6 +654,23 @@ export function AdminStudioView({
               <span className="font-mono-code tabular-nums text-[11px] opacity-80">
                 ({customItems.length}/{builtInCount + customItems.length})
               </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'analytics'}
+              onClick={() => {
+                setActiveTab('analytics');
+                void loadAnalytics();
+              }}
+              className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'analytics'
+                  ? 'bg-white text-[#08090B]'
+                  : 'text-[#D1D5DB] hover:text-white hover:bg-white/5'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Analytics</span>
             </button>
             <button
               type="button"
@@ -795,801 +785,100 @@ export function AdminStudioView({
       )}
 
       {activeTab === 'library' ? (
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        {/* Publish / Edit Video Form */}
-        <form
+        <AdminLibraryTab
+          overview={overview}
+          editingId={editingId}
+          saving={saving}
+          uploadingVideo={uploadingVideo}
+          uploadingCover={uploadingCover}
+          title={title}
+          mediaType={mediaType}
+          seasonsLabel={seasonsLabel}
+          tagline={tagline}
+          synopsis={synopsis}
+          explanation={explanation}
+          director={director}
+          castInput={castInput}
+          year={year}
+          country={country}
+          durationLabel={durationLabel}
+          durationSeconds={durationSeconds}
+          maturityRating={maturityRating}
+          selectedGenres={selectedGenres}
+          quality={quality}
+          audio={audio}
+          selectedAudioCodes={selectedAudioCodes}
+          selectedSubCodes={selectedSubCodes}
+          backdropUrl={backdropUrl}
+          mediaFilename={mediaFilename}
+          isUpcoming={isUpcoming}
+          releaseDateLabel={releaseDateLabel}
+          releaseStatus={releaseStatus}
+          featured={featured}
+          highPopularity={highPopularity}
+          librarySearch={librarySearch}
+          libraryScope={libraryScope}
+          onTitleChange={setTitle}
+          onMediaTypeChange={setMediaType}
+          onSeasonsLabelChange={setSeasonsLabel}
+          onTaglineChange={setTagline}
+          onSynopsisChange={setSynopsis}
+          onExplanationChange={setExplanation}
+          onDirectorChange={setDirector}
+          onCastInputChange={setCastInput}
+          onYearChange={setYear}
+          onCountryChange={setCountry}
+          onDurationLabelChange={setDurationLabel}
+          onDurationSecondsChange={setDurationSeconds}
+          onMaturityRatingChange={setMaturityRating}
+          onToggleGenre={toggleGenre}
+          onQualityChange={setQuality}
+          onAudioChange={setAudio}
+          onToggleAudioCode={toggleAudioCode}
+          onToggleSubCode={toggleSubCode}
+          onBackdropUrlChange={setBackdropUrl}
+          onMediaFilenameChange={setMediaFilename}
+          onIsUpcomingChange={setIsUpcoming}
+          onReleaseDateLabelChange={setReleaseDateLabel}
+          onReleaseStatusChange={setReleaseStatus}
+          onFeaturedChange={setFeatured}
+          onHighPopularityChange={setHighPopularity}
+          onLibrarySearchChange={setLibrarySearch}
+          onLibraryScopeChange={setLibraryScope}
+          onVideoUpload={handleVideoUpload}
+          onCoverUpload={handleCoverUpload}
           onSubmit={handleSubmit}
-          className="lg:col-span-7 bg-[#12141A] border border-white/10 rounded-2xl p-6 sm:p-7 space-y-6"
-        >
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-semibold text-white">
-              {editingId ? 'Edit Published Video' : 'Add New Video Title'}
-            </h2>
-            {editingId && (
-              <button
-                type="button"
-                onClick={() => resetForm()}
-                className="text-xs text-[#9CA3AF] hover:text-white underline"
-              >
-                Cancel Edit
-              </button>
-            )}
-          </div>
-
-          {/* Video Upload / Stream Source */}
-          <div className="bg-[#0B0D12] border border-white/10 rounded-xl p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-white">Video Stream File</div>
-                <div className="text-[11px] text-[#9CA3AF]">
-                  Upload an MP4/WebM (max 50MB) or select an existing encrypted studio stream.
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-white text-xs font-semibold cursor-pointer transition-colors">
-                {uploadingVideo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-                <span>{uploadingVideo ? 'Uploading...' : 'Upload MP4 / WebM'}</span>
-                <input
-                  type="file"
-                  accept="video/mp4,video/webm"
-                  onChange={handleVideoUpload}
-                  disabled={uploadingVideo}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-[11px] text-[#9CA3AF] mb-1">Active Stream File</label>
-                <select
-                  value={mediaFilename}
-                  onChange={(e) => setMediaFilename(e.target.value)}
-                  disabled={isUpcoming}
-                  className="w-full bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white disabled:opacity-50"
-                >
-                  {mediaFilename && mediaFilename.startsWith('custom-') && (
-                    <option value={mediaFilename}>Uploaded: {mediaFilename}</option>
-                  )}
-                  {(overview?.studioVideos ?? []).map((f) => (
-                    <option key={f} value={f}>
-                      Studio Stream: {f}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex items-end gap-3">
-                <label className="flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer py-2">
-                  <input
-                    type="checkbox"
-                    checked={isUpcoming}
-                    onChange={(e) => setIsUpcoming(e.target.checked)}
-                    className="accent-[#E50914]"
-                  />
-                  Coming Soon (Pre-Release)
-                </label>
-                {isUpcoming && (
-                  <input
-                    type="text"
-                    value={releaseDateLabel}
-                    onChange={(e) => setReleaseDateLabel(e.target.value)}
-                    placeholder="Release date (e.g. Jan 18)"
-                    className="flex-1 bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                  />
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Artwork Cover Picker / Upload / Direct URL + Real-Time Cover Image Preview */}
-          <div className="bg-[#0B0D12] border border-white/10 rounded-xl p-4 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-semibold text-white flex items-center gap-1.5">
-                  <Eye className="w-3.5 h-3.5 text-[#E50914]" aria-hidden="true" />
-                  <span>16:9 Cinema Cover &amp; Backdrop Artwork</span>
-                </div>
-                <div className="text-[11px] text-[#9CA3AF]">
-                  Paste an <code className="text-[#D1D5DB]">https://</code> image URL, upload artwork, or choose a studio still for real-time verification.
-                </div>
-              </div>
-              <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-white text-xs font-medium cursor-pointer transition-colors">
-                {uploadingCover ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
-                <span>{uploadingCover ? 'Uploading...' : 'Upload Image'}</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleCoverUpload}
-                  disabled={uploadingCover}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-4 items-start">
-              {/* Live 16:9 Cover Image Preview Card */}
-              <div className="md:col-span-2 space-y-2">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-[#D1D5DB]">Cover Image Preview</span>
-                  {parsedCoverPreview.status === 'valid' && coverPreviewStatus === 'loaded' && coverDimensions ? (
-                    <span className="font-mono-code tabular-nums text-[10px] text-emerald-300 inline-flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                      {coverDimensions.width}&times;{coverDimensions.height}
-                    </span>
-                  ) : parsedCoverPreview.status === 'valid' && coverPreviewStatus === 'loading' ? (
-                    <span className="text-[10px] text-[#9CA3AF] inline-flex items-center gap-1">
-                      <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
-                      Checking...
-                    </span>
-                  ) : parsedCoverPreview.status === 'invalid' || coverPreviewStatus === 'error' ? (
-                    <span className="text-[10px] text-[#FCA5A5] inline-flex items-center gap-1">
-                      <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                      Unverified
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="relative aspect-video rounded-lg overflow-hidden bg-[#161820] border border-white/15 flex items-center justify-center">
-                  {validCoverSrc && coverPreviewStatus !== 'error' ? (
-                    <>
-                      <img
-                        ref={coverImgRef}
-                        key={validCoverSrc}
-                        src={validCoverSrc}
-                        alt={title.trim() ? `${title.trim()} cover preview` : 'Cover image preview'}
-                        referrerPolicy="no-referrer"
-                        onLoad={(e) => {
-                          setCoverPreviewStatus('loaded');
-                          setCoverDimensions({
-                            width: e.currentTarget.naturalWidth,
-                            height: e.currentTarget.naturalHeight,
-                          });
-                        }}
-                        onError={() => {
-                          setCoverPreviewStatus('error');
-                          setCoverDimensions(null);
-                        }}
-                        className={`w-full h-full object-cover transition-opacity duration-200 ${
-                          coverPreviewStatus === 'loaded' ? 'opacity-100' : 'opacity-30'
-                        }`}
-                      />
-                      {coverPreviewStatus === 'loading' && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-[#08090B]/60 text-[11px] text-[#D1D5DB]">
-                          <Loader2 className="w-4 h-4 animate-spin text-[#E50914]" aria-hidden="true" />
-                          <span>Loading preview...</span>
-                        </div>
-                      )}
-                      {coverPreviewStatus === 'loaded' && (
-                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent p-2.5 flex items-end justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-white truncate">
-                            {title.trim() || 'Untitled Feature'}
-                          </span>
-                          <span className="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-black/70 border border-white/15 text-[#D1D5DB] shrink-0">
-                            {maturityRating}
-                          </span>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="flex flex-col items-center justify-center text-center p-3 text-[11px] text-[#9CA3AF] gap-1.5">
-                      <ImageOff className="w-5 h-5 text-[#6B7280]" aria-hidden="true" />
-                      <span>
-                        {parsedCoverPreview.status === 'invalid'
-                          ? parsedCoverPreview.reason
-                          : coverPreviewStatus === 'error'
-                            ? 'Image failed to load — verify URL permissions or format'
-                            : 'Paste a valid cover URL to preview artwork'}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Live Asset Quality Verification Footer */}
-                {coverPreviewStatus === 'loaded' && coverDimensions && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-[#12141A] border border-white/10">
-                    {coverDimensions.width >= 640 ? (
-                      <span className="text-emerald-300 font-medium inline-flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        HD asset ready
-                      </span>
-                    ) : (
-                      <span className="text-amber-300 font-medium inline-flex items-center gap-1">
-                        <AlertTriangle className="w-3 h-3 shrink-0" aria-hidden="true" />
-                        Low resolution (&lt;640px)
-                      </span>
-                    )}
-                    <span className="font-mono-code tabular-nums text-[#9CA3AF]">
-                      {Math.abs(coverDimensions.width / Math.max(1, coverDimensions.height) - 16 / 9) <= 0.25
-                        ? '16:9 widescreen'
-                        : `${(coverDimensions.width / Math.max(1, coverDimensions.height)).toFixed(2)}:1 (cropped to 16:9)`}
-                    </span>
-                  </div>
-                )}
-              </div>
-
-              <div className="md:col-span-3 space-y-3">
-                <div>
-                  <label htmlFor="admin-cover-url-input" className="block text-[11px] text-[#9CA3AF] mb-1">
-                    Cover Image URL (<code className="text-[#D1D5DB]">https://</code> or studio path)
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="admin-cover-url-input"
-                      type="text"
-                      inputMode="url"
-                      maxLength={512}
-                      value={backdropUrl}
-                      onChange={(e) => setBackdropUrl(e.target.value)}
-                      onPaste={(e) => {
-                        const pasted = e.clipboardData.getData('text');
-                        if (pasted) {
-                          e.preventDefault();
-                          setBackdropUrl(pasted.trim());
-                        }
-                      }}
-                      placeholder="https://images.example.com/poster.jpg or /src/assets/images/..."
-                      className={`w-full bg-[#12141A] border rounded-lg pl-3 pr-8 py-2 text-xs text-white placeholder-[#6B7280] focus:outline-none transition-colors ${
-                        parsedCoverPreview.status === 'invalid' || coverPreviewStatus === 'error'
-                          ? 'border-[#E50914] focus:border-[#E50914]'
-                          : coverPreviewStatus === 'loaded'
-                            ? 'border-emerald-500/50 focus:border-emerald-400'
-                            : 'border-white/15 focus:border-[#E50914]'
-                      }`}
-                    />
-                    {backdropUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setBackdropUrl('')}
-                        aria-label="Clear cover image URL"
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-[#9CA3AF] hover:text-white hover:bg-white/10"
-                      >
-                        <X className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                  {parsedCoverPreview.status === 'invalid' && (
-                    <p className="mt-1 text-[11px] text-[#FCA5A5]">{parsedCoverPreview.reason}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-[11px] text-[#9CA3AF] mb-1">Curated Backdrop Selection</label>
-                  <select
-                    value={isCuratedBackdrop ? backdropUrl.trim() : ''}
-                    onChange={(e) => {
-                      if (e.target.value) setBackdropUrl(e.target.value);
-                    }}
-                    className="w-full bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                  >
-                    {!isCuratedBackdrop && (
-                      <option value="">
-                        {backdropUrl.trim().startsWith('/api/covers/')
-                          ? 'Using uploaded cover image'
-                          : 'Using custom cover URL'}
-                      </option>
-                    )}
-                    {(overview?.curatedBackdrops ?? []).map((b) => (
-                      <option key={b.url} value={b.url}>
-                        {b.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Title, Type, Tagline */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Title *</label>
-              <input
-                type="text"
-                required
-                minLength={2}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Northern Telemetry"
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white/40"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Format</label>
-              <select
-                value={mediaType}
-                onChange={(e) => setMediaType(e.target.value as MediaType)}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none"
-              >
-                <option value="movie">Feature Film</option>
-                <option value="show">Series / Show</option>
-              </select>
-            </div>
-          </div>
-
-          {mediaType === 'show' && (
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Seasons &amp; Episodes Label</label>
-              <input
-                type="text"
-                value={seasonsLabel}
-                onChange={(e) => setSeasonsLabel(e.target.value)}
-                placeholder="e.g. Limited Series · 6 Episodes"
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none"
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="block text-xs text-[#9CA3AF] mb-1.5">Tagline</label>
-            <input
-              type="text"
-              value={tagline}
-              onChange={(e) => setTagline(e.target.value)}
-              placeholder="Short one-line hook displayed in cards and hero showcase"
-              className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none"
-            />
-          </div>
-
-          {/* Synopsis + Detailed Video Explanation */}
-          <div className="space-y-4">
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Synopsis *</label>
-              <textarea
-                required
-                minLength={10}
-                rows={2}
-                value={synopsis}
-                onChange={(e) => setSynopsis(e.target.value)}
-                placeholder="Concise story overview shown in search and title details..."
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white/40"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-white mb-1.5">
-                Video Explanation &amp; Important Production Notes *
-              </label>
-              <textarea
-                required
-                minLength={10}
-                rows={4}
-                value={explanation}
-                onChange={(e) => setExplanation(e.target.value)}
-                placeholder="Explain the video context, director intent, key chapters/topics, mastering details, and important viewer advisories..."
-                className="w-full bg-[#08090B] border border-white/20 rounded-lg px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#E50914]"
-              />
-            </div>
-          </div>
-
-          {/* Credits, Year, Duration, Maturity */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Director / Creator</label>
-              <input
-                type="text"
-                value={director}
-                onChange={(e) => setDirector(e.target.value)}
-                placeholder="e.g. Henrik Lindqvist"
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Cast (comma-separated)</label>
-              <input
-                type="text"
-                value={castInput}
-                onChange={(e) => setCastInput(e.target.value)}
-                placeholder="Clara Johansson, Dev Patel"
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2 text-sm text-white"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Year</label>
-              <input
-                type="number"
-                min={1920}
-                max={2035}
-                value={year}
-                onChange={(e) => setYear(e.target.value)}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Runtime Label</label>
-              <input
-                type="text"
-                value={durationLabel}
-                onChange={(e) => setDurationLabel(e.target.value)}
-                placeholder="1h 52m"
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Seconds</label>
-              <input
-                type="number"
-                min={5}
-                max={36000}
-                disabled={isUpcoming}
-                value={durationSeconds}
-                onChange={(e) => setDurationSeconds(e.target.value)}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white disabled:opacity-50"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Maturity Rating</label>
-              <select
-                value={maturityRating}
-                onChange={(e) => setMaturityRating(e.target.value as MaturityRating)}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white"
-              >
-                <option value="G">G / TV-G</option>
-                <option value="PG">PG / TV-PG</option>
-                <option value="PG-13">PG-13 / TV-14</option>
-                <option value="R">R / TV-MA</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Country of Origin</label>
-              <input
-                type="text"
-                maxLength={64}
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                placeholder="e.g. United States, Japan, Norway"
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3.5 py-2 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Card Release Status Badge</label>
-              <select
-                value={isUpcoming ? 'announcement' : releaseStatus}
-                disabled={isUpcoming}
-                onChange={(e) => setReleaseStatus(e.target.value as ReleaseStatus | '')}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white disabled:opacity-60"
-              >
-                <option value="">None (Standard Card)</option>
-                <option value="new_season">New Season</option>
-                <option value="new_episode">New Episode</option>
-                <option value="announcement">Announcement</option>
-                <option value="live">Live Premiere</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Genres & Mastering Quality */}
-          <div className="space-y-3">
-            <label className="block text-xs text-[#9CA3AF]">Genres</label>
-            <div className="flex flex-wrap gap-2">
-              {(overview?.genres ?? ['Sci-Fi', 'Thriller & Noir', 'Drama', 'Documentary', 'Family']).map((g) => {
-                const active = selectedGenres.includes(g);
-                return (
-                  <button
-                    key={g}
-                    type="button"
-                    onClick={() => toggleGenre(g)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-                      active
-                        ? 'bg-[#E50914] border-[#E50914] text-white'
-                        : 'bg-[#08090B] border-white/15 text-[#D1D5DB] hover:border-white/35'
-                    }`}
-                  >
-                    {g}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Video Quality</label>
-              <select
-                value={quality}
-                onChange={(e) => setQuality(e.target.value as '4K HDR' | '1080p HD')}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white"
-              >
-                <option value="4K HDR">4K HDR</option>
-                <option value="1080p HD">1080p HD</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-1.5">Primary Audio Mix</label>
-              <select
-                value={audio}
-                onChange={(e) => setAudio(e.target.value as 'Dolby Atmos' | '5.1 Surround')}
-                className="w-full bg-[#08090B] border border-white/15 rounded-lg px-3 py-2 text-sm text-white"
-              >
-                <option value="Dolby Atmos">Dolby Atmos</option>
-                <option value="5.1 Surround">5.1 Surround</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Audio Languages & Subtitle Tracks */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-white/10">
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-2">Available Audio Languages</label>
-              <div className="flex flex-wrap gap-1.5">
-                {AUDIO_LANGUAGE_PRESETS.map((track) => {
-                  const active = selectedAudioCodes.includes(track.code);
-                  return (
-                    <button
-                      key={track.code}
-                      type="button"
-                      onClick={() => toggleAudioCode(track.code)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border transition-colors ${
-                        active
-                          ? 'bg-white/15 border-white/40 text-white'
-                          : 'bg-[#08090B] border-white/10 text-[#9CA3AF] hover:text-white'
-                      }`}
-                    >
-                      {active && <Check className="w-3 h-3 text-emerald-400" />}
-                      {track.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs text-[#9CA3AF] mb-2">Available Subtitles</label>
-              <div className="flex flex-wrap gap-1.5">
-                {SUBTITLE_PRESETS.map((track) => {
-                  const active = selectedSubCodes.includes(track.code);
-                  return (
-                    <button
-                      key={track.code}
-                      type="button"
-                      onClick={() => toggleSubCode(track.code)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-medium border transition-colors ${
-                        active
-                          ? 'bg-white/15 border-white/40 text-white'
-                          : 'bg-[#08090B] border-white/10 text-[#9CA3AF] hover:text-white'
-                      }`}
-                    >
-                      {active && <Check className="w-3 h-3 text-emerald-400" />}
-                      {track.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Showcase Flags */}
-          <div className="flex flex-wrap gap-5 pt-2">
-            {!isUpcoming && (
-              <label className="flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={featured}
-                  onChange={(e) => setFeatured(e.target.checked)}
-                  className="accent-[#E50914]"
-                />
-                Feature on Home Hero Banner
-              </label>
-            )}
-            <label className="flex items-center gap-2 text-xs text-[#D1D5DB] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={highPopularity}
-                onChange={(e) => setHighPopularity(e.target.checked)}
-                className="accent-[#E50914]"
-              />
-              Highlight in Popular Row
-            </label>
-          </div>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full py-3 rounded-xl bg-[#E50914] hover:bg-[#C80812] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />}
-            {editingId ? 'Save Video Changes' : 'Publish Video to KinoVault'}
-          </button>
-        </form>
-
-        {/* Right Column: Library Management Search & Highlighted Catalog List */}
-        <div className="lg:col-span-5 space-y-4">
-          <div className="bg-[#12141A] border border-white/10 rounded-2xl p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="font-display text-lg font-semibold text-white">Library Management</h2>
-              <div className="inline-flex items-center gap-1 p-0.5 bg-[#08090B] border border-white/10 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setLibraryScope('all')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                    libraryScope === 'all'
-                      ? 'bg-white text-[#08090B]'
-                      : 'text-[#9CA3AF] hover:text-white'
-                  }`}
-                >
-                  All ({builtInCount + customItems.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLibraryScope('custom')}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                    libraryScope === 'custom'
-                      ? 'bg-white text-[#08090B]'
-                      : 'text-[#9CA3AF] hover:text-white'
-                  }`}
-                >
-                  Admin Custom ({customItems.length})
-                </button>
-              </div>
-            </div>
-
-            {/* Real-Time Management Search Bar */}
-            <div className="space-y-1.5">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={librarySearch}
-                  onChange={(e) => setLibrarySearch(e.target.value)}
-                  placeholder="Filter by title, director, or genre..."
-                  aria-label="Search library titles, directors, and genres"
-                  className="w-full pl-9 pr-8 py-2 bg-[#08090B] border border-white/15 rounded-xl text-xs text-white placeholder-[#6B7280] focus:outline-none focus:border-[#E50914]"
-                />
-                {librarySearch && (
-                  <button
-                    type="button"
-                    onClick={() => setLibrarySearch('')}
-                    aria-label="Clear library search"
-                    className="p-1 text-[#9CA3AF] hover:text-white absolute right-2 top-1/2 -translate-y-1/2"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
-                <span>
-                  {searchTokens.length > 0
-                    ? 'Highlighting matches in title, director & genre'
-                    : 'Type to highlight matches across title, director & genre'}
-                </span>
-                <span className="font-mono-code tabular-nums text-white/80">
-                  {filteredLibraryItems.length} of {baseLibraryItems.length}
-                </span>
-              </div>
-            </div>
-
-            {filteredLibraryItems.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/15 p-6 text-center text-xs text-[#9CA3AF] space-y-2.5">
-                <Sparkles className="w-5 h-5 text-[#E50914] mx-auto" />
-                {searchTokens.length > 0 ? (
-                  <>
-                    <p className="text-white font-medium">No titles match &ldquo;{librarySearch.trim()}&rdquo;</p>
-                    <p>Try searching a different title keyword, director name, or genre.</p>
-                    <button
-                      type="button"
-                      onClick={() => setLibrarySearch('')}
-                      className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white transition-colors"
-                    >
-                      Clear Search
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <p>No custom admin videos published yet.</p>
-                    <p>Use the form on the left to upload a video, write its explanation, and publish it to your household library.</p>
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3 max-h-[820px] overflow-y-auto pr-1">
-                {filteredLibraryItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-xl bg-[#0B0D12] border border-white/10 p-3.5 space-y-2.5"
-                  >
-                    <div className="flex gap-3">
-                      <img
-                        src={item.backdropUrl}
-                        alt={item.title}
-                        referrerPolicy="no-referrer"
-                        className="w-24 aspect-video rounded-lg object-cover shrink-0 bg-[#161820]"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <h3 className="text-sm font-semibold text-white truncate" title={item.title}>
-                            <HighlightMatch text={item.title} query={librarySearch} />
-                          </h3>
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-white/10 text-[#E5E7EB]">
-                            {item.maturityRating}
-                          </span>
-                          <span
-                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
-                              item.isCustom
-                                ? 'bg-[#E50914]/15 text-[#FCA5A5] border-[#E50914]/35'
-                                : 'bg-white/5 text-[#9CA3AF] border-white/10'
-                            }`}
-                          >
-                            {item.isCustom ? 'Custom' : 'Studio'}
-                          </span>
-                          {item.isUpcoming && (
-                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 border border-purple-400/30">
-                              {item.releaseDateLabel || 'Coming Soon'}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-[#9CA3AF] mt-0.5">
-                          Dir. <span className="text-[#E5E7EB]"><HighlightMatch text={item.director} query={librarySearch} /></span> ·{' '}
-                          <span className="font-mono-code tabular-nums">{item.year}</span> · {item.durationLabel}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-1 mt-1.5">
-                          {item.genres.map((genre) => (
-                            <span
-                              key={genre}
-                              className="text-[11px] px-1.5 py-0.5 rounded bg-white/5 border border-white/10 text-[#D1D5DB]"
-                            >
-                              <HighlightMatch text={genre} query={librarySearch} />
-                            </span>
-                          ))}
-                        </div>
-                        <p className="text-xs text-[#D1D5DB] line-clamp-2 mt-1.5">
-                          {item.explanation}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/5">
-                      {!item.isUpcoming && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onPlayMedia({
-                              ...item,
-                              inWatchlist: false,
-                              progressSeconds: 0,
-                              lastWatchedAt: 0,
-                              trendingRank: null,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-xs text-white"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          Play
-                        </button>
-                      )}
-                      {item.isCustom && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => startEditing(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/10 hover:bg-white/20 text-xs text-white"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteMedia(item)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#E50914]/15 hover:bg-[#E50914]/30 text-xs text-[#FCA5A5]"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            Delete
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+          onResetForm={() => resetForm()}
+          onStartEditing={startEditing}
+          onRequestDelete={setConfirmDeleteMedia}
+          onPlayMedia={onPlayMedia}
+          onEpisodeChanged={(message) => {
+            setError('');
+            setSuccess(message);
+            void Promise.all([
+              loadOverview(),
+              loadAnalytics(),
+              onCatalogChanged(),
+              loadActivity(activityFilter, activitySearch),
+            ]);
+          }}
+          onEpisodeError={(message) => {
+            setSuccess('');
+            setError(message);
+          }}
+        />
+      ) : activeTab === 'analytics' ? (
+        <AdminAnalyticsTab
+          analytics={analytics}
+          loading={analyticsLoading}
+          onRefresh={() => void loadAnalytics()}
+          onNavigateTab={(tab) => {
+            setActiveTab(tab);
+            if (tab === 'moderation') void loadModComments(modFilter, modSearch);
+            if (tab === 'issues') void loadIssues(issueFilter, issueSearch);
+            if (tab === 'activity') void loadActivity(activityFilter, activitySearch);
+          }}
+        />
       ) : activeTab === 'moderation' ? (
         <AdminModerationTab
           comments={modComments}

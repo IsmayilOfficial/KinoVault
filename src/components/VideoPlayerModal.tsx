@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  FastForward,
+  Keyboard,
   Languages,
   Maximize,
   MessageSquareWarning,
@@ -17,16 +19,48 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
-import type { AudioTrackOption, MediaItem, StreamTicketResponse, SubtitleTrackOption } from '../types';
+import type {
+  AudioTrackOption,
+  EpisodeItem,
+  MediaItem,
+  StreamTicketResponse,
+  SubtitleTrackOption,
+} from '../types';
 
 interface VideoPlayerModalProps {
   item: MediaItem;
+  episode?: EpisodeItem | null;
+  nextEpisode?: EpisodeItem | null;
   nextItem?: MediaItem | null;
+  profileId?: string;
   onClose: () => void;
-  onProgressUpdated: (mediaId: string, positionSeconds: number) => void;
+  onProgressUpdated: (mediaId: string, positionSeconds: number, episodeId?: string | null) => void;
   onPlayNext?: (item: MediaItem) => void;
+  onPlayEpisode?: (item: MediaItem, episode: EpisodeItem) => void;
   onReportIssue?: (item: MediaItem) => void;
 }
+
+interface StoredPlayerPrefs {
+  playbackRate: number;
+  subtitleCode: string;
+  volume: number;
+  muted: boolean;
+}
+
+const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2];
+
+const SHORTCUT_ITEMS: { keys: string[]; label: string }[] = [
+  { keys: ['Space', 'K'], label: 'Play or pause playback' },
+  { keys: ['←', '→'], label: 'Seek backward / forward 5s' },
+  { keys: ['↑', '↓'], label: 'Adjust volume by 10%' },
+  { keys: ['[', ']'], label: 'Decrease / increase speed' },
+  { keys: ['S'], label: 'Skip Recap or Intro (when shown)' },
+  { keys: ['C'], label: 'Toggle audio & subtitles menu' },
+  { keys: ['M'], label: 'Mute or unmute audio' },
+  { keys: ['F'], label: 'Toggle fullscreen mode' },
+  { keys: ['?'], label: 'Show / hide this shortcut guide' },
+  { keys: ['Esc'], label: 'Close menus or exit player' },
+];
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00';
@@ -35,17 +69,59 @@ function formatTime(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
+  const fallback: StoredPlayerPrefs = { playbackRate: 1, subtitleCode: 'off', volume: 0.8, muted: false };
+  if (!profileId) return fallback;
+  try {
+    const raw = window.localStorage.getItem(`kv_player_prefs_${profileId}`);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<StoredPlayerPrefs>;
+    const rate = typeof parsed.playbackRate === 'number' && PLAYBACK_RATES.includes(parsed.playbackRate)
+      ? parsed.playbackRate
+      : 1;
+    const sub = typeof parsed.subtitleCode === 'string' && parsed.subtitleCode.length <= 24
+      ? parsed.subtitleCode
+      : 'off';
+    const vol = typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+      ? Math.max(0, Math.min(1, parsed.volume))
+      : 0.8;
+    return {
+      playbackRate: rate,
+      subtitleCode: sub,
+      volume: vol,
+      muted: Boolean(parsed.muted),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function savePlayerPrefs(profileId: string | undefined, prefs: StoredPlayerPrefs): void {
+  if (!profileId) return;
+  try {
+    window.localStorage.setItem(`kv_player_prefs_${profileId}`, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
 export function VideoPlayerModal({
   item,
+  episode = null,
+  nextEpisode = null,
   nextItem = null,
+  profileId,
   onClose,
   onProgressUpdated,
   onPlayNext,
+  onPlayEpisode,
   onReportIssue,
 }: VideoPlayerModalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
+
+  const initialPrefs = useMemo(() => loadPlayerPrefs(profileId), [profileId]);
 
   const audioTracks = useMemo<AudioTrackOption[]>(() => {
     if (item.audioTracks && item.audioTracks.length > 0) {
@@ -69,44 +145,97 @@ export function VideoPlayerModal({
     ];
   }, [item.subtitleTracks]);
 
+  const resolvePreferredSubtitle = useCallback(
+    (preferred: string) => {
+      if (preferred === 'off') return 'off';
+      return subtitleTracks.some((t) => t.code === preferred) ? preferred : 'off';
+    },
+    [subtitleTracks]
+  );
+
+  const startPosition = episode ? (episode.progressSeconds ?? 0) : (item.progressSeconds || 0);
+  const targetDuration = episode ? (episode.durationSeconds || 24) : (item.durationSeconds || 24);
+  const posterUrl = episode?.thumbnailUrl || item.backdropUrl;
+
   const [streamUrl, setStreamUrl] = useState('');
   const [watermark, setWatermark] = useState('');
   const [playing, setPlaying] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(0.8);
-  const [currentTime, setCurrentTime] = useState(item.progressSeconds || 0);
-  const [duration, setDuration] = useState(item.durationSeconds || 24);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [muted, setMuted] = useState(initialPrefs.muted);
+  const [volume, setVolume] = useState(initialPrefs.volume);
+  const [currentTime, setCurrentTime] = useState(startPosition);
+  const [duration, setDuration] = useState(targetDuration);
+  const [playbackRate, setPlaybackRate] = useState(initialPrefs.playbackRate);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [streamError, setStreamError] = useState('');
   const [selectedAudioCode, setSelectedAudioCode] = useState<string>(audioTracks[0]?.code ?? 'en');
-  const [selectedSubtitleCode, setSelectedSubtitleCode] = useState<string>('off');
+  const [selectedSubtitleCode, setSelectedSubtitleCode] = useState<string>(() =>
+    resolvePreferredSubtitle(initialPrefs.subtitleCode)
+  );
   const [trackMenuOpen, setTrackMenuOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [upNextCountdown, setUpNextCountdown] = useState<number | null>(null);
 
-  // Reset selected audio/subtitle tracks & Up Next state when switching media titles
+  // Persist player preferences per profile whenever speed, subtitle, volume, or mute changes
   useEffect(() => {
+    savePlayerPrefs(profileId, {
+      playbackRate,
+      subtitleCode: selectedSubtitleCode,
+      volume,
+      muted,
+    });
+  }, [muted, playbackRate, profileId, selectedSubtitleCode, volume]);
+
+  // Reset per-item/episode playback state while keeping remembered preferences
+  useEffect(() => {
+    const prefs = loadPlayerPrefs(profileId);
     setSelectedAudioCode(audioTracks[0]?.code ?? 'en');
-    setSelectedSubtitleCode('off');
+    setSelectedSubtitleCode(resolvePreferredSubtitle(prefs.subtitleCode));
+    setPlaybackRate(prefs.playbackRate);
+    setVolume(prefs.volume);
+    setMuted(prefs.muted);
     setTrackMenuOpen(false);
     setUpNextCountdown(null);
-    setCurrentTime(item.progressSeconds || 0);
-  }, [item.id, item.progressSeconds, audioTracks]);
+    setCurrentTime(episode ? (episode.progressSeconds ?? 0) : (item.progressSeconds || 0));
+    setDuration(episode ? (episode.durationSeconds || 24) : (item.durationSeconds || 24));
+  }, [audioTracks, episode, item.durationSeconds, item.id, item.progressSeconds, profileId, resolvePreferredSubtitle]);
+
+  // Determine active Up Next target (next episode takes priority over next catalog title)
+  const upNextTarget = useMemo(() => {
+    if (episode && nextEpisode && onPlayEpisode) {
+      return {
+        kind: 'episode' as const,
+        title: `S${nextEpisode.seasonNumber} E${nextEpisode.episodeNumber}: ${nextEpisode.title}`,
+        meta: `${item.title} · ${nextEpisode.durationLabel}`,
+        imageUrl: nextEpisode.thumbnailUrl,
+        play: () => onPlayEpisode(item, nextEpisode),
+      };
+    }
+    if (nextItem && onPlayNext) {
+      return {
+        kind: 'title' as const,
+        title: nextItem.title,
+        meta: `${nextItem.year} · ${nextItem.maturityRating} · ${nextItem.durationLabel}`,
+        imageUrl: nextItem.backdropUrl,
+        play: () => onPlayNext(nextItem),
+      };
+    }
+    return null;
+  }, [episode, item, nextEpisode, nextItem, onPlayEpisode, onPlayNext]);
 
   // Tick down Up Next countdown once playback finishes
   useEffect(() => {
-    if (upNextCountdown === null || !nextItem || !onPlayNext) return;
+    if (upNextCountdown === null || !upNextTarget) return;
     if (upNextCountdown <= 0) {
       setUpNextCountdown(null);
-      onPlayNext(nextItem);
+      upNextTarget.play();
       return;
     }
     const timer = window.setTimeout(() => {
       setUpNextCountdown((prev) => (prev === null ? null : prev - 1));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [nextItem, onPlayNext, upNextCountdown]);
+  }, [upNextCountdown, upNextTarget]);
 
   const activeAudioTrack = useMemo(
     () => audioTracks.find((t) => t.code === selectedAudioCode) ?? audioTracks[0],
@@ -122,10 +251,11 @@ export function VideoPlayerModal({
     if (!activeSubtitleTrack) return '';
     const langTag = activeSubtitleTrack.code.split('-')[0].toUpperCase();
     const isClosedCaptions = activeSubtitleTrack.code.endsWith('-cc');
+    const sourceSynopsis = episode?.synopsis || item.synopsis;
     const segments = [
       isClosedCaptions ? `[Atmospheric cinema score swells]` : item.tagline,
-      item.tagline,
-      item.synopsis.split('. ')[0]?.trim() + '.',
+      episode ? `${episode.title} — S${episode.seasonNumber} E${episode.episodeNumber}` : item.tagline,
+      sourceSynopsis.split('. ')[0]?.trim() + '.',
       isClosedCaptions
         ? `[${item.director} — ${activeAudioTrack?.label ?? 'Original Audio'}]`
         : `${item.title} · ${item.year}`,
@@ -133,15 +263,37 @@ export function VideoPlayerModal({
     const index = Math.min(segments.length - 1, Math.floor((currentTime / Math.max(duration, 1)) * segments.length));
     const text = segments[index] || item.tagline;
     return isClosedCaptions ? text : `[${langTag}] ${text}`;
-  }, [activeAudioTrack?.label, activeSubtitleTrack, currentTime, duration, item.director, item.synopsis, item.tagline, item.title, item.year]);
+  }, [activeAudioTrack?.label, activeSubtitleTrack, currentTime, duration, episode, item.director, item.synopsis, item.tagline, item.title, item.year]);
 
-  // Obtain short-lived HMAC-signed, session-bound stream ticket
+  // Skip Recap / Skip Intro marker windows
+  const recapEndSec = episode ? (episode.recapEndSec ?? null) : (item.recapEndSec ?? null);
+  const introStartSec = episode
+    ? (episode.introStartSec ?? 2)
+    : (item.introStartSec ?? (item.mediaType === 'movie' ? 1 : 2));
+  const introEndSec = episode
+    ? (episode.introEndSec ?? 7)
+    : (item.introEndSec ?? (item.mediaType === 'movie' ? 5 : 7));
+
+  const showSkipRecap = Boolean(
+    recapEndSec && recapEndSec > 0 && currentTime >= 0 && currentTime < recapEndSec - 0.25 && !streamError && upNextCountdown === null
+  );
+  const showSkipIntro = Boolean(
+    !showSkipRecap &&
+    introEndSec > introStartSec &&
+    currentTime >= introStartSec &&
+    currentTime < introEndSec - 0.25 &&
+    !streamError &&
+    upNextCountdown === null
+  );
+
+  // Obtain short-lived HMAC-signed, session-bound stream ticket (cryptographically bound to episodeId when applicable)
   useEffect(() => {
     let active = true;
     setStreamError('');
     setStreamUrl('');
     apiRequest<StreamTicketResponse>(`/api/stream/${encodeURIComponent(item.id)}/ticket`, {
       method: 'POST',
+      body: episode ? { episodeId: episode.id } : {},
     })
       .then((res) => {
         if (!active) return;
@@ -155,7 +307,7 @@ export function VideoPlayerModal({
     return () => {
       active = false;
     };
-  }, [item.id]);
+  }, [episode, item.id]);
 
   const persistProgress = useCallback(
     async (pos: number) => {
@@ -163,14 +315,17 @@ export function VideoPlayerModal({
         const rounded = Math.max(0, Math.round(pos));
         await apiRequest(`/api/progress/${item.id}`, {
           method: 'PUT',
-          body: { positionSeconds: rounded },
+          body: {
+            positionSeconds: rounded,
+            ...(episode ? { episodeId: episode.id } : {}),
+          },
         });
-        onProgressUpdated(item.id, rounded >= duration - 1 ? 0 : rounded);
+        onProgressUpdated(item.id, rounded >= duration - 1 ? 0 : rounded, episode?.id ?? null);
       } catch {
         // Ignore transient network errors on background progress sync
       }
     },
-    [duration, item.id, onProgressUpdated]
+    [duration, episode, item.id, onProgressUpdated]
   );
 
   const handleClose = useCallback(() => {
@@ -187,24 +342,28 @@ export function VideoPlayerModal({
       window.clearTimeout(hideTimerRef.current);
     }
     hideTimerRef.current = window.setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused && !trackMenuOpen) {
+      if (videoRef.current && !videoRef.current.paused && !trackMenuOpen && !shortcutsOpen) {
         setControlsVisible(false);
       }
     }, 2600);
-  }, [trackMenuOpen]);
+  }, [shortcutsOpen, trackMenuOpen]);
 
   useEffect(() => {
-    if (trackMenuOpen) {
+    if (trackMenuOpen || shortcutsOpen) {
       setControlsVisible(true);
       if (hideTimerRef.current !== null) {
         window.clearTimeout(hideTimerRef.current);
       }
     }
-  }, [trackMenuOpen]);
+  }, [shortcutsOpen, trackMenuOpen]);
 
   const togglePlay = useCallback(() => {
     if (trackMenuOpen) {
       setTrackMenuOpen(false);
+      return;
+    }
+    if (shortcutsOpen) {
+      setShortcutsOpen(false);
       return;
     }
     const vid = videoRef.current;
@@ -216,18 +375,59 @@ export function VideoPlayerModal({
       void persistProgress(vid.currentTime);
     }
     scheduleHideControls();
-  }, [persistProgress, scheduleHideControls, trackMenuOpen]);
+  }, [persistProgress, scheduleHideControls, shortcutsOpen, trackMenuOpen]);
+
+  const seekTo = useCallback(
+    (target: number) => {
+      const vid = videoRef.current;
+      const clamped = Math.max(0, Math.min(vid?.duration || duration, target));
+      if (vid) vid.currentTime = clamped;
+      setCurrentTime(clamped);
+      scheduleHideControls();
+    },
+    [duration, scheduleHideControls]
+  );
 
   const seekBy = useCallback(
     (delta: number) => {
       const vid = videoRef.current;
       if (!vid) return;
-      vid.currentTime = Math.max(0, Math.min(vid.duration || duration, vid.currentTime + delta));
-      setCurrentTime(vid.currentTime);
-      scheduleHideControls();
+      seekTo(vid.currentTime + delta);
     },
-    [duration, scheduleHideControls]
+    [seekTo]
   );
+
+  const handleSkipMarker = useCallback(() => {
+    if (showSkipRecap && recapEndSec) {
+      seekTo(recapEndSec);
+    } else if (showSkipIntro && introEndSec) {
+      seekTo(introEndSec);
+    }
+  }, [introEndSec, recapEndSec, seekTo, showSkipIntro, showSkipRecap]);
+
+  const adjustVolume = useCallback((delta: number) => {
+    setVolume((prev) => {
+      const next = Math.max(0, Math.min(1, Math.round((prev + delta) * 20) / 20));
+      setMuted(next === 0);
+      if (videoRef.current) {
+        videoRef.current.volume = next;
+        videoRef.current.muted = next === 0;
+      }
+      return next;
+    });
+    scheduleHideControls();
+  }, [scheduleHideControls]);
+
+  const stepPlaybackRate = useCallback((direction: -1 | 1) => {
+    setPlaybackRate((prev) => {
+      const idx = PLAYBACK_RATES.indexOf(prev);
+      const nextIdx = Math.max(0, Math.min(PLAYBACK_RATES.length - 1, (idx === -1 ? 1 : idx) + direction));
+      const next = PLAYBACK_RATES[nextIdx];
+      if (videoRef.current) videoRef.current.playbackRate = next;
+      return next;
+    });
+    scheduleHideControls();
+  }, [scheduleHideControls]);
 
   const toggleFullscreen = useCallback(async () => {
     const el = containerRef.current;
@@ -253,11 +453,17 @@ export function VideoPlayerModal({
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (trackMenuOpen) {
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+        } else if (trackMenuOpen) {
           setTrackMenuOpen(false);
         } else {
           handleClose();
         }
+      } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
+        e.preventDefault();
+        setTrackMenuOpen(false);
+        setShortcutsOpen((prev) => !prev);
       } else if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         togglePlay();
@@ -267,6 +473,23 @@ export function VideoPlayerModal({
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         seekBy(5);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        adjustVolume(0.1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        adjustVolume(-0.1);
+      } else if (e.key === '[') {
+        e.preventDefault();
+        stepPlaybackRate(-1);
+      } else if (e.key === ']') {
+        e.preventDefault();
+        stepPlaybackRate(1);
+      } else if (e.key.toLowerCase() === 's') {
+        if (showSkipRecap || showSkipIntro) {
+          e.preventDefault();
+          handleSkipMarker();
+        }
       } else if (e.key.toLowerCase() === 'm') {
         e.preventDefault();
         setMuted((m) => {
@@ -279,12 +502,25 @@ export function VideoPlayerModal({
         void toggleFullscreen();
       } else if (e.key.toLowerCase() === 'c') {
         e.preventDefault();
+        setShortcutsOpen(false);
         setTrackMenuOpen((prev) => !prev);
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleClose, seekBy, toggleFullscreen, togglePlay, trackMenuOpen]);
+  }, [
+    adjustVolume,
+    handleClose,
+    handleSkipMarker,
+    seekBy,
+    shortcutsOpen,
+    showSkipIntro,
+    showSkipRecap,
+    stepPlaybackRate,
+    toggleFullscreen,
+    togglePlay,
+    trackMenuOpen,
+  ]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -306,24 +542,42 @@ export function VideoPlayerModal({
       className="fixed inset-0 z-50 bg-black flex flex-col justify-center select-none"
       role="dialog"
       aria-modal="true"
-      aria-label={`Playing ${item.title}`}
+      aria-label={`Playing ${item.title}${episode ? ` S${episode.seasonNumber} E${episode.episodeNumber}` : ''}`}
     >
       {/* Top Overlay Header */}
       <div
-        className={`absolute top-0 inset-x-0 z-20 px-6 py-5 bg-gradient-to-b from-black/85 to-transparent flex items-center justify-between transition-opacity duration-200 ${
+        className={`absolute top-0 inset-x-0 z-20 px-6 py-5 bg-gradient-to-b from-black/85 to-transparent flex items-center justify-between gap-4 transition-opacity duration-200 ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         <button
           type="button"
           onClick={handleClose}
-          className="inline-flex items-center gap-2.5 text-sm font-medium text-white hover:text-[#E5E7EB] transition-colors"
+          className="inline-flex items-center gap-2.5 text-sm font-medium text-white hover:text-[#E5E7EB] transition-colors shrink-0"
         >
           <ArrowLeft className="w-5 h-5" />
           Back to KinoVault
         </button>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              setTrackMenuOpen(false);
+              setShortcutsOpen((prev) => !prev);
+            }}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+              shortcutsOpen
+                ? 'bg-[#E50914] border-[#E50914] text-white'
+                : 'bg-black/55 hover:bg-black/80 border-white/15 text-[#E5E7EB] hover:text-white'
+            }`}
+          >
+            <Keyboard className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Shortcuts</span>
+          </button>
+
           {onReportIssue && (
             <button
               type="button"
@@ -342,13 +596,19 @@ export function VideoPlayerModal({
             </button>
           )}
 
-          <div className="text-right">
-            <div className="font-display text-sm sm:text-base font-semibold text-white">{item.title}</div>
+          <div className="text-right min-w-0">
+            <div className="font-display text-sm sm:text-base font-semibold text-white truncate">
+              {item.title}
+              {episode ? (
+                <span className="text-[#D1D5DB] font-normal text-xs sm:text-sm ml-2">
+                  S{episode.seasonNumber} E{episode.episodeNumber} · {episode.title}
+                </span>
+              ) : null}
+            </div>
             <div className="text-xs text-[#9CA3AF] inline-flex items-center gap-1.5 flex-wrap justify-end">
               <Shield className="w-3 h-3 text-emerald-400" />
               <span>
                 Signed License · {item.quality} · {activeAudioTrack?.label ?? item.audio}
-                {activeAudioTrack?.channelFormat ? ` (${activeAudioTrack.channelFormat})` : ''}
                 {activeSubtitleTrack ? ` · Sub: ${activeSubtitleTrack.label}` : ''}
               </span>
             </div>
@@ -362,7 +622,7 @@ export function VideoPlayerModal({
           <video
             ref={videoRef}
             src={streamUrl}
-            poster={item.backdropUrl}
+            poster={posterUrl}
             playsInline
             autoPlay
             disablePictureInPicture
@@ -374,10 +634,12 @@ export function VideoPlayerModal({
               if (vid.duration && Number.isFinite(vid.duration)) {
                 setDuration(vid.duration);
               }
-              if (item.progressSeconds > 0 && item.progressSeconds < (vid.duration || duration) - 1) {
-                vid.currentTime = item.progressSeconds;
+              if (startPosition > 0 && startPosition < (vid.duration || duration) - 1) {
+                vid.currentTime = startPosition;
               }
               vid.volume = volume;
+              vid.muted = muted;
+              vid.playbackRate = playbackRate;
             }}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
             onPlay={() => {
@@ -393,7 +655,7 @@ export function VideoPlayerModal({
               setPlaying(false);
               setControlsVisible(true);
               void persistProgress(duration);
-              if (nextItem && onPlayNext) {
+              if (upNextTarget) {
                 setUpNextCountdown(10);
               }
             }}
@@ -416,6 +678,28 @@ export function VideoPlayerModal({
             <div className="max-w-2xl rounded-md bg-black/80 px-4 py-1.5 text-center text-sm sm:text-base font-medium text-white shadow-lg border border-white/10">
               {activeSubtitleCue}
             </div>
+          </div>
+        )}
+
+        {/* Skip Recap / Skip Intro Floating Action Button */}
+        {(showSkipRecap || showSkipIntro) && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`absolute right-6 z-20 transition-all duration-200 ${
+              controlsVisible ? 'bottom-32' : 'bottom-12'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={handleSkipMarker}
+              className="px-4 py-2 rounded-lg bg-[#12141A]/90 hover:bg-white text-white hover:text-[#08090B] border border-white/30 backdrop-blur-md text-xs sm:text-sm font-semibold inline-flex items-center gap-2 shadow-xl transition-colors"
+            >
+              <FastForward className="w-4 h-4" />
+              <span>{showSkipRecap ? 'Skip Recap' : 'Skip Intro'}</span>
+              <kbd className="hidden sm:inline font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-white/15 border border-white/20">
+                S
+              </kbd>
+            </button>
           </div>
         )}
 
@@ -444,8 +728,64 @@ export function VideoPlayerModal({
           </div>
         )}
 
+        {/* Keyboard Shortcut Cheatsheet Overlay */}
+        {shortcutsOpen && (
+          <div
+            className="absolute inset-0 z-30 flex items-center justify-center bg-black/75 px-4"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShortcutsOpen(false);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-label="Keyboard shortcuts guide"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-md bg-[#12141A]/95 backdrop-blur-md border border-white/15 rounded-2xl p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="inline-flex items-center gap-2 font-display text-base font-bold text-white">
+                  <Keyboard className="w-4 h-4 text-[#E50914]" />
+                  Player Keyboard Shortcuts
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(false)}
+                  aria-label="Close shortcuts guide"
+                  className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/10"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-2">
+                {SHORTCUT_ITEMS.map((entry) => (
+                  <div
+                    key={entry.label}
+                    className="flex items-center justify-between gap-4 py-1.5 border-b border-white/5 last:border-b-0 text-xs"
+                  >
+                    <span className="text-[#D1D5DB]">{entry.label}</span>
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      {entry.keys.map((k) => (
+                        <kbd
+                          key={k}
+                          className="font-mono-code text-[11px] px-2 py-0.5 rounded bg-[#08090B] border border-white/20 text-white"
+                        >
+                          {k}
+                        </kbd>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-[#9CA3AF] pt-1">
+                Playback speed ({playbackRate}x), caption selection, and volume are remembered automatically for this profile.
+              </p>
+            </div>
+          </div>
+        )}
+
         {/* Up Next 10-Second Auto-Play Countdown Overlay */}
-        {upNextCountdown !== null && nextItem && onPlayNext && !streamError && (
+        {upNextCountdown !== null && upNextTarget && !streamError && (
           <div
             className="absolute inset-0 z-30 flex items-end sm:items-center justify-center sm:justify-end bg-black/65 p-6 sm:p-10"
             onClick={(e) => e.stopPropagation()}
@@ -453,22 +793,20 @@ export function VideoPlayerModal({
             <div className="w-full max-w-sm bg-[#12141A]/95 backdrop-blur-md border border-white/15 rounded-2xl overflow-hidden shadow-2xl">
               <div className="relative aspect-video w-full bg-[#08090B]">
                 <img
-                  src={nextItem.backdropUrl}
-                  alt={nextItem.title}
+                  src={upNextTarget.imageUrl}
+                  alt={upNextTarget.title}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#12141A] via-[#12141A]/35 to-transparent" />
                 <span className="absolute top-3 left-3 px-2 py-0.5 rounded bg-black/80 border border-white/15 font-mono-code tabular-nums text-[11px] text-white">
-                  Up Next in {upNextCountdown}s
+                  {upNextTarget.kind === 'episode' ? 'Next Episode' : 'Up Next'} in {upNextCountdown}s
                 </span>
               </div>
               <div className="p-5 space-y-3">
                 <div>
-                  <h3 className="font-display text-lg font-bold text-white">{nextItem.title}</h3>
-                  <p className="text-xs text-[#9CA3AF] mt-0.5">
-                    {nextItem.year} · {nextItem.maturityRating} · {nextItem.durationLabel}
-                  </p>
+                  <h3 className="font-display text-lg font-bold text-white">{upNextTarget.title}</h3>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5">{upNextTarget.meta}</p>
                 </div>
                 <div className="h-1 w-full rounded-full bg-white/15 overflow-hidden">
                   <div
@@ -481,7 +819,7 @@ export function VideoPlayerModal({
                     type="button"
                     onClick={() => {
                       setUpNextCountdown(null);
-                      onPlayNext(nextItem);
+                      upNextTarget.play();
                     }}
                     className="flex-1 px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
                   >
@@ -517,11 +855,7 @@ export function VideoPlayerModal({
             step={0.1}
             value={currentTime}
             aria-label="Seek timeline"
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              if (videoRef.current) videoRef.current.currentTime = next;
-              setCurrentTime(next);
-            }}
+            onChange={(e) => seekTo(Number(e.target.value))}
             className="w-full h-1.5 accent-[#E50914] cursor-pointer bg-white/25 rounded-lg"
             style={{
               background: `linear-gradient(to right, #E50914 ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
@@ -591,7 +925,7 @@ export function VideoPlayerModal({
 
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF] mb-2">
-                    Subtitles
+                    Subtitles (Saved)
                   </div>
                   <div className="space-y-1 max-h-48 overflow-y-auto pr-1" role="menu" aria-label="Subtitle track options">
                     <button
@@ -711,6 +1045,7 @@ export function VideoPlayerModal({
             <button
               type="button"
               onClick={() => {
+                setShortcutsOpen(false);
                 setTrackMenuOpen((prev) => !prev);
                 scheduleHideControls();
               }}
@@ -734,11 +1069,12 @@ export function VideoPlayerModal({
             <button
               type="button"
               onClick={() => {
-                const rates = [0.75, 1, 1.25, 1.5];
-                const next = rates[(rates.indexOf(playbackRate) + 1) % rates.length];
+                const idx = PLAYBACK_RATES.indexOf(playbackRate);
+                const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
                 setPlaybackRate(next);
                 if (videoRef.current) videoRef.current.playbackRate = next;
               }}
+              title="Playback speed (remembered for this profile)"
               className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-mono-code text-white whitespace-nowrap"
             >
               {playbackRate}x
