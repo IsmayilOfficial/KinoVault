@@ -6,6 +6,7 @@ import type {
   MediaItem,
   NotificationsResponse,
   UserProfile,
+  WatchPartyRoom,
 } from '../types';
 import { CommandPaletteModal } from './CommandPaletteModal';
 import { MobileBottomNav } from './MobileBottomNav';
@@ -15,6 +16,7 @@ import { NotificationsDrawer } from './NotificationsDrawer';
 import { SupportIssuesModal } from './SupportIssuesModal';
 import { TitleDetailModal } from './TitleDetailModal';
 import { VideoPlayerModal } from './VideoPlayerModal';
+import { WatchPartyLobbyModal } from './WatchPartyLobbyModal';
 
 export interface QuickSwitchPromptState {
   targetProfile: UserProfile;
@@ -87,6 +89,13 @@ interface AppModalsProps {
   onSubmitKidsExitPin: (e: FormEvent) => void;
   onChangeQuickSwitchPrompt: (next: QuickSwitchPromptState | null) => void;
   onSubmitQuickSwitchPrompt: (e: FormEvent) => void;
+  watchPartyLobbyOpen: boolean;
+  activeWatchPartyCode: string | null;
+  onCloseWatchPartyLobby: () => void;
+  onJoinWatchPartyRoom: (room: WatchPartyRoom) => void;
+  onStartWatchPartyForMedia: (item: MediaItem, episode?: EpisodeItem | null) => void;
+  onWatchPartyCodeChange: (code: string | null) => void;
+  onSwitchWatchPartyMedia: (mediaId: string, episodeId?: string | null) => void;
 }
 
 export function AppModals({
@@ -141,6 +150,13 @@ export function AppModals({
   onSubmitKidsExitPin,
   onChangeQuickSwitchPrompt,
   onSubmitQuickSwitchPrompt,
+  watchPartyLobbyOpen,
+  activeWatchPartyCode,
+  onCloseWatchPartyLobby,
+  onJoinWatchPartyRoom,
+  onStartWatchPartyForMedia,
+  onWatchPartyCodeChange,
+  onSwitchWatchPartyMedia,
 }: AppModalsProps) {
   return (
     <>
@@ -149,8 +165,10 @@ export function AppModals({
           item={detailItem}
           catalogItems={[...catalog, ...upcomingItems]}
           collections={collections}
+          autoPlayTrailers={Boolean(activeProfile.autoPlayTrailers)}
           onClose={() => onSetDetailItem(null)}
           onPlay={onPlayMedia}
+          onStartWatchParty={onStartWatchPartyForMedia}
           onToggleWatchlist={onToggleWatchlist}
           onToggleReminder={onToggleReminder}
           onToggleCollectionItem={onToggleCollectionItem}
@@ -173,9 +191,13 @@ export function AppModals({
           onPlayQueueItem={onPlayQueueItem}
           profileId={activeProfile.id}
           defaultSubtitleCode={activeProfile.defaultSubtitleCode ?? null}
+          autoSkipIntro={Boolean(activeProfile.autoSkipIntro)}
           dailyLimitMinutes={activeProfile.dailyLimitMinutes ?? null}
           dailyWatchSeconds={activeProfile.dailyWatchSeconds ?? 0}
           initialPositionSeconds={playingInitialPos}
+          watchPartyCode={activeWatchPartyCode}
+          onWatchPartyCodeChange={onWatchPartyCodeChange}
+          onSwitchWatchPartyMedia={onSwitchWatchPartyMedia}
           onClose={onClosePlayer}
           onProgressUpdated={onProgressUpdated}
           onDailyUsageUpdated={onDailyUsageUpdated}
@@ -425,6 +447,15 @@ export function AppModals({
         onOpenMyListTab={onOpenMyListTab}
         onOpenSupport={() => onOpenSupport(null)}
         onOpenNotifications={onOpenNotifications}
+      />
+
+      <WatchPartyLobbyModal
+        open={watchPartyLobbyOpen}
+        catalogItems={catalog}
+        activeRoomCode={activeWatchPartyCode}
+        onClose={onCloseWatchPartyLobby}
+        onJoinRoom={onJoinWatchPartyRoom}
+        onCreateRoom={onJoinWatchPartyRoom}
       />
 
       <MobileBottomNav

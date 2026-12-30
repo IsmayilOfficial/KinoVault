@@ -47,6 +47,8 @@ interface NavbarProps {
   onOpenNotifications?: () => void;
   unreadNotificationsCount?: number;
   onOpenCommandPalette?: () => void;
+  onOpenWatchParty?: () => void;
+  activeWatchPartyCode?: string | null;
   onOpenAdminIssues?: () => void;
   adminIssueCounts?: {
     open: number;
@@ -155,6 +157,8 @@ export function Navbar({
   onOpenNotifications,
   unreadNotificationsCount = 0,
   onOpenCommandPalette,
+  onOpenWatchParty,
+  activeWatchPartyCode = null,
   onOpenAdminIssues,
   adminIssueCounts,
   onSignOut,
@@ -413,6 +417,29 @@ export function Navbar({
               <kbd className="font-mono-code text-[10px] text-[#D1D5DB] bg-[#08090B] border border-white/15 rounded px-1 py-0.5 leading-none">
                 ⌘K
               </kbd>
+            </button>
+          )}
+
+          {onOpenWatchParty && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenMegaMenu(null);
+                setMenuOpen(false);
+                onOpenWatchParty();
+              }}
+              aria-label={activeWatchPartyCode ? `Watch Party ${activeWatchPartyCode}` : 'Open Watch Party lobby'}
+              title="Household Watch Party"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap shrink-0 ${
+                activeWatchPartyCode
+                  ? 'bg-[#E50914]/20 border-[#E50914]/60 text-white hover:bg-[#E50914]/30'
+                  : 'bg-white/5 hover:bg-white/10 border-white/10 text-[#D1D5DB] hover:text-white'
+              }`}
+            >
+              <Users className={`w-3.5 h-3.5 shrink-0 ${activeWatchPartyCode ? 'text-[#E50914]' : ''}`} />
+              <span className="hidden xl:inline">
+                {activeWatchPartyCode ? `Party · ${activeWatchPartyCode}` : 'Watch Party'}
+              </span>
             </button>
           )}
 

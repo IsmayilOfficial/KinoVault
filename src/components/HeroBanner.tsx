@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Film, Info, Play, Plus, Shuffle } from 'lucide-react';
-import type { MediaItem } from '../types';
+import { Check, ChevronLeft, ChevronRight, Film, Info, Play, Plus, Shuffle, Volume2, VolumeX } from 'lucide-react';
+import { apiRequest } from '../lib/api';
+import type { MediaItem, StreamTicketResponse } from '../types';
 
 interface HeroBannerProps {
   items: MediaItem[];
+  autoPlayTrailers?: boolean;
   onPlay: (item: MediaItem) => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
@@ -12,11 +14,20 @@ interface HeroBannerProps {
 
 const ROTATE_INTERVAL_MS = 7000;
 
-export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist, onSurpriseMe }: HeroBannerProps) {
+export function HeroBanner({
+  items,
+  autoPlayTrailers = false,
+  onPlay,
+  onMoreInfo,
+  onToggleWatchlist,
+  onSurpriseMe,
+}: HeroBannerProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [failedIds, setFailedIds] = useState<Record<string, boolean>>({});
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const [trailerUrls, setTrailerUrls] = useState<Record<string, string>>({});
+  const [trailerStopped, setTrailerStopped] = useState(false);
 
   const count = items.length;
   const safeIndex = count > 0 ? activeIndex % count : 0;
@@ -38,6 +49,28 @@ export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist, onSur
     }, ROTATE_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [count, paused, prefersReducedMotion]);
+
+  useEffect(() => {
+    if (!autoPlayTrailers || prefersReducedMotion || trailerStopped || !item || item.isUpcoming) return;
+    if (trailerUrls[item.id]) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void apiRequest<StreamTicketResponse>(`/api/stream/${encodeURIComponent(item.id)}/ticket`, {
+        method: 'POST',
+        body: {},
+      })
+        .then((res) => {
+          if (active) {
+            setTrailerUrls((prev) => ({ ...prev, [item.id]: res.streamUrl }));
+          }
+        })
+        .catch(() => {});
+    }, 650);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [autoPlayTrailers, item, prefersReducedMotion, trailerStopped, trailerUrls]);
 
   if (!item) return null;
 
@@ -61,9 +94,22 @@ export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist, onSur
       aria-roledescription="carousel"
       aria-label="Featured titles"
     >
-      {/* Full-bleed Cinema Backdrop */}
+      {/* Full-bleed Cinema Backdrop (+ Muted Auto-Play Trailer when enabled) */}
       <div className="absolute inset-0 z-0">
-        {!imgFailed ? (
+        {autoPlayTrailers && !prefersReducedMotion && !trailerStopped && trailerUrls[item.id] ? (
+          <video
+            key={`trailer-${item.id}`}
+            src={trailerUrls[item.id]}
+            poster={item.backdropUrl}
+            autoPlay
+            muted
+            loop
+            playsInline
+            controlsList="nodownload"
+            onContextMenu={(e) => e.preventDefault()}
+            className="w-full h-full object-cover object-center transition-opacity duration-500"
+          />
+        ) : !imgFailed ? (
           <img
             key={item.id}
             src={item.backdropUrl}
@@ -216,6 +262,18 @@ export function HeroBanner({ items, onPlay, onMoreInfo, onToggleWatchlist, onSur
             <span className="ml-2 font-mono-code tabular-nums text-[11px] text-[#D1D5DB]">
               {safeIndex + 1}/{count}
             </span>
+            {autoPlayTrailers && !item.isUpcoming && (
+              <button
+                type="button"
+                onClick={() => setTrailerStopped((prev) => !prev)}
+                aria-label={trailerStopped ? 'Play muted trailer preview' : 'Stop trailer preview'}
+                title={trailerStopped ? 'Play muted preview' : 'Stop muted preview'}
+                className="ml-2 px-2 py-1 rounded-md bg-black/55 hover:bg-black/80 border border-white/15 text-[11px] text-[#E5E7EB] inline-flex items-center gap-1 transition-colors"
+              >
+                {trailerStopped ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-[#E50914]" />}
+                <span>{trailerStopped ? 'Preview Off' : 'Trailer'}</span>
+              </button>
+            )}
           </div>
         )}
       </div>

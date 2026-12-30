@@ -198,8 +198,11 @@ export function registerProfileRoutes(app: Express): void {
     dbSession.activeProfileId = profile.id;
     saveStore(store);
 
+    const sanitized = sanitizeProfile(profile);
     res.json({
-      activeProfile: sanitizeProfile(profile),
+      ok: true,
+      activeProfile: sanitized,
+      profile: sanitized,
     });
   });
 
@@ -270,6 +273,14 @@ export function registerProfileRoutes(app: Express): void {
         res.status(400).json({ error: 'Invalid subtitle language code.' });
         return;
       }
+    }
+
+    if (typeof req.body?.autoSkipIntro === 'boolean') {
+      dbProfile.autoSkipIntro = req.body.autoSkipIntro;
+    }
+
+    if (typeof req.body?.autoPlayTrailers === 'boolean') {
+      dbProfile.autoPlayTrailers = req.body.autoPlayTrailers;
     }
 
     saveStore(store);
@@ -420,6 +431,8 @@ export function registerProfileRoutes(app: Express): void {
       dailyWatchDate: getTodayDateKey(),
       kidsExitPinRequired: false,
       kidsExitPinHash: null,
+      autoSkipIntro: Boolean(req.body?.autoSkipIntro),
+      autoPlayTrailers: Boolean(req.body?.autoPlayTrailers),
       createdAt: Date.now(),
     };
 
@@ -511,6 +524,14 @@ export function registerProfileRoutes(app: Express): void {
         }
         appendAuditLog(store, account.id, 'PIN_UPDATED', `Enabled or updated PIN lock on "${profile.name}".`);
       }
+    }
+
+    if (typeof req.body?.autoSkipIntro === 'boolean') {
+      profile.autoSkipIntro = req.body.autoSkipIntro;
+    }
+
+    if (typeof req.body?.autoPlayTrailers === 'boolean') {
+      profile.autoPlayTrailers = req.body.autoPlayTrailers;
     }
 
     saveStore(store);

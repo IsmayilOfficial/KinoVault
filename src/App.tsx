@@ -28,6 +28,7 @@ import type {
   UpcomingCatalogResponse,
   UserIssuesResponse,
   UserProfile,
+  WatchPartyRoom,
 } from './types';
 
 export default function App() {
@@ -96,12 +97,19 @@ export default function App() {
   const [myListTab, setMyListTab] = useState<MyListTab>('saved');
   const [myListTabNonce, setMyListTabNonce] = useState(0);
   const [highlightedCollectionId, setHighlightedCollectionId] = useState<string | null>(null);
-  const [pendingDeepLink, setPendingDeepLink] = useState<{ titleId: string | null; collectionId: string | null }>(() => {
-    if (typeof window === 'undefined') return { titleId: null, collectionId: null };
+  const [watchPartyLobbyOpen, setWatchPartyLobbyOpen] = useState(false);
+  const [activeWatchPartyCode, setActiveWatchPartyCode] = useState<string | null>(null);
+  const [pendingDeepLink, setPendingDeepLink] = useState<{
+    titleId: string | null;
+    collectionId: string | null;
+    partyCode: string | null;
+  }>(() => {
+    if (typeof window === 'undefined') return { titleId: null, collectionId: null, partyCode: null };
     const params = new URLSearchParams(window.location.search);
     return {
       titleId: params.get('title'),
       collectionId: params.get('collection'),
+      partyCode: params.get('party'),
     };
   });
   const [selectedBrowseIndex, setSelectedBrowseIndex] = useState<number | null>(null);
@@ -531,6 +539,8 @@ export default function App() {
     setSupportModalState({ open: false, preselectedMedia: null });
     setNotificationsOpen(false);
     setCommandPaletteOpen(false);
+    setWatchPartyLobbyOpen(false);
+    setActiveWatchPartyCode(null);
     setCatalog([]);
     setUpcomingItems([]);
     setCollections([]);
@@ -562,6 +572,8 @@ export default function App() {
     setPlayingQueue([]);
     setPlayingQueueIndex(0);
     setPlayingQueueLabel(null);
+    setActiveWatchPartyCode(null);
+    setWatchPartyLobbyOpen(false);
     setDetailItem(null);
     setSupportModalState({ open: false, preselectedMedia: null });
     setNotificationsOpen(false);
@@ -625,6 +637,8 @@ export default function App() {
       setPlayingQueue([]);
       setPlayingQueueIndex(0);
       setPlayingQueueLabel(null);
+      setActiveWatchPartyCode(null);
+      setWatchPartyLobbyOpen(false);
       setDetailItem(null);
       setNotificationsOpen(false);
       setCommandPaletteOpen(false);
@@ -857,6 +871,72 @@ export default function App() {
     }
   }
 
+  const handleBatchWatchlist = useCallback(
+    async (mediaIds: string[], action: 'add' | 'remove') => {
+      if (mediaIds.length === 0) return;
+      try {
+        const res = await apiRequest<{
+          action: 'add' | 'remove';
+          updatedIds: string[];
+          count: number;
+        }>('/api/watchlist/batch', {
+          method: 'POST',
+          body: { mediaIds, action },
+        });
+        const requestedSet = new Set(mediaIds);
+        const nextFlag = res.action === 'add';
+        const updateList = (list: MediaItem[]) =>
+          list.map((m) => (requestedSet.has(m.id) ? { ...m, inWatchlist: nextFlag } : m));
+        setCatalog(updateList);
+        setUpcomingItems(updateList);
+        setBrowseItems(updateList);
+        setDetailItem((prev) =>
+          prev && requestedSet.has(prev.id) ? { ...prev, inWatchlist: nextFlag } : prev
+        );
+        showToast(
+          nextFlag
+            ? `Added ${res.count} ${res.count === 1 ? 'title' : 'titles'} to My List.`
+            : `Removed ${res.count} ${res.count === 1 ? 'title' : 'titles'} from My List.`,
+          nextFlag ? 'success' : 'info'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : 'Unable to batch-update My List.',
+          'error'
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const handleBatchAddCollection = useCallback(
+    async (collectionId: string, mediaIds: string[]) => {
+      if (mediaIds.length === 0) return;
+      try {
+        const res = await apiRequest<{
+          collection: CollectionItem;
+          changedCount: number;
+        }>(`/api/collections/${encodeURIComponent(collectionId)}/items/batch`, {
+          method: 'POST',
+          body: { mediaIds, action: 'add' },
+        });
+        setCollections((prev) =>
+          prev.map((col) => (col.id === res.collection.id ? res.collection : col))
+        );
+        showToast(
+          `Added ${res.changedCount} ${res.changedCount === 1 ? 'title' : 'titles'} to "${res.collection.title}".`,
+          'success'
+        );
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : 'Unable to add titles to collection.',
+          'error'
+        );
+      }
+    },
+    [showToast]
+  );
+
   async function handleToggleFavorite(item: MediaItem) {
     const nextFavorite = !Boolean(item.isFavorite);
     const applyFavorite = (value: boolean) => {
@@ -941,6 +1021,7 @@ export default function App() {
       setPlayingQueue([]);
       setPlayingQueueIndex(0);
       setPlayingQueueLabel(null);
+      setActiveWatchPartyCode(null);
       launchPlayer(item, episode, allEpisodes, initialPositionSeconds);
     },
     [activeProfile?.name, isProfileDailyLimitReached, launchPlayer, showToast]
@@ -964,6 +1045,7 @@ export default function App() {
       setPlayingQueue(playable);
       setPlayingQueueIndex(safeIndex);
       setPlayingQueueLabel(label);
+      setActiveWatchPartyCode(null);
       launchPlayer(playable[safeIndex]);
       showToast(`Playing queue: ${label} (${playable.length} titles)`, 'info');
     },
@@ -979,6 +1061,120 @@ export default function App() {
     },
     [launchPlayer, playingQueue]
   );
+
+  const handleJoinWatchPartyRoom = useCallback(
+    async (room: WatchPartyRoom) => {
+      if (isProfileDailyLimitReached) {
+        showToast(
+          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
+          'error'
+        );
+        return;
+      }
+      const targetMedia = [...catalog, ...upcomingItems].find((m) => m.id === room.mediaId);
+      if (!targetMedia) {
+        showToast('This Watch Party title is not available for the active profile.', 'error');
+        setActiveWatchPartyCode(null);
+        return;
+      }
+      setPlayingQueue([]);
+      setPlayingQueueIndex(0);
+      setPlayingQueueLabel(null);
+      setActiveWatchPartyCode(room.code);
+      setWatchPartyLobbyOpen(false);
+
+      if (room.episodeId) {
+        try {
+          const epRes = await apiRequest<MediaEpisodesResponse>(
+            `/api/media/${encodeURIComponent(targetMedia.id)}/episodes`
+          );
+          const matchedEp =
+            epRes.episodes.find((ep) => ep.id === room.episodeId) ?? epRes.episodes[0] ?? null;
+          launchPlayer(targetMedia, matchedEp, epRes.episodes, room.positionSec);
+          return;
+        } catch {
+          // Fall back to base media launch
+        }
+      }
+      launchPlayer(targetMedia, null, [], room.positionSec);
+    },
+    [activeProfile?.name, catalog, isProfileDailyLimitReached, launchPlayer, showToast, upcomingItems]
+  );
+
+  const handleStartWatchPartyForMedia = useCallback(
+    async (item: MediaItem, episode?: EpisodeItem | null) => {
+      if (isProfileDailyLimitReached) {
+        showToast(
+          `Daily screen-time limit reached for ${activeProfile?.name ?? 'this profile'}.`,
+          'error'
+        );
+        return;
+      }
+      try {
+        const res = await apiRequest<{ room: WatchPartyRoom }>('/api/watch-party', {
+          method: 'POST',
+          body: {
+            mediaId: item.id,
+            episodeId: episode?.id ?? null,
+            positionSec: episode ? episode.progressSeconds || 0 : item.progressSeconds || 0,
+            playing: false,
+            hostOnlyControl: false,
+          },
+        });
+        setDetailItem(null);
+        await handleJoinWatchPartyRoom(res.room);
+        showToast(`Watch Party ${res.room.code} ready.`, 'success');
+      } catch (err) {
+        showToast(
+          err instanceof ApiError ? err.message : 'Unable to start Watch Party.',
+          'error'
+        );
+      }
+    },
+    [activeProfile?.name, handleJoinWatchPartyRoom, isProfileDailyLimitReached, showToast]
+  );
+
+  const handleSwitchWatchPartyMedia = useCallback(
+    async (mediaId: string, episodeId?: string | null) => {
+      const targetMedia = [...catalog, ...upcomingItems].find((m) => m.id === mediaId);
+      if (!targetMedia) return;
+      if (episodeId) {
+        try {
+          const epRes = await apiRequest<MediaEpisodesResponse>(
+            `/api/media/${encodeURIComponent(targetMedia.id)}/episodes`
+          );
+          const matchedEp =
+            epRes.episodes.find((ep) => ep.id === episodeId) ?? epRes.episodes[0] ?? null;
+          launchPlayer(targetMedia, matchedEp, epRes.episodes, 0);
+          return;
+        } catch {
+          // Fall back to base media launch
+        }
+      }
+      launchPlayer(targetMedia, null, [], 0);
+    },
+    [catalog, launchPlayer, upcomingItems]
+  );
+
+  useEffect(() => {
+    if (!activeProfile || catalogLoading || !pendingDeepLink.partyCode) return;
+    const rawCode = pendingDeepLink.partyCode.trim().toUpperCase();
+    setPendingDeepLink((prev) => ({ ...prev, partyCode: null }));
+    const params = new URLSearchParams(window.location.search);
+    params.delete('party');
+    const nextSearch = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`);
+    if (!rawCode) return;
+
+    void apiRequest<{ room: WatchPartyRoom }>(`/api/watch-party/${encodeURIComponent(rawCode)}`)
+      .then((res) => handleJoinWatchPartyRoom(res.room))
+      .catch((err) => {
+        showToast(
+          err instanceof ApiError ? err.message : 'Watch Party invite is unavailable or ended.',
+          'error'
+        );
+      });
+  }, [activeProfile, catalogLoading, handleJoinWatchPartyRoom, pendingDeepLink.partyCode, showToast]);
 
   function handleProgressUpdated(
     mediaId: string,
@@ -1213,6 +1409,25 @@ export default function App() {
       .sort((a, b) => (a.trendingRank ?? 99) - (b.trendingRank ?? 99));
   }, [catalog]);
 
+  const recentlyAddedItems = useMemo(() => {
+    return [...catalog]
+      .filter((item) => !item.isUpcoming)
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.isCustom)) - Number(Boolean(a.isCustom)) ||
+          b.year - a.year ||
+          (b.popularityScore ?? 0) - (a.popularityScore ?? 0)
+      )
+      .slice(0, 12);
+  }, [catalog]);
+
+  const spotlight4kItems = useMemo(() => {
+    return catalog
+      .filter((item) => !item.isUpcoming && /4K|HDR|UHD|IMAX|Dolby/i.test(item.quality))
+      .sort((a, b) => (b.popularityScore ?? 0) - (a.popularityScore ?? 0))
+      .slice(0, 12);
+  }, [catalog]);
+
   const myListItems = useMemo(() => {
     return [...catalog, ...upcomingItems].filter((item) => item.inWatchlist);
   }, [catalog, upcomingItems]);
@@ -1362,6 +1577,8 @@ export default function App() {
         }}
         unreadNotificationsCount={notificationsData.unreadCount}
         onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onOpenWatchParty={() => setWatchPartyLobbyOpen(true)}
+        activeWatchPartyCode={activeWatchPartyCode}
         adminIssueCounts={isPrimaryAdmin ? adminIssueCounts : undefined}
         onOpenAdminIssues={() => {
           if (!isPrimaryAdmin) return;
@@ -1495,6 +1712,9 @@ export default function App() {
             onMoreInfo={setDetailItem}
             onToggleWatchlist={handleToggleWatchlist}
             onToggleFavorite={handleToggleFavorite}
+            collections={collections}
+            onBatchWatchlist={handleBatchWatchlist}
+            onBatchAddCollection={handleBatchAddCollection}
           />
         ) : section === 'watchlist' ? (
           <MyListView
@@ -1533,6 +1753,8 @@ export default function App() {
             pinnedCollections={pinnedCollections}
             popularItems={popularItems}
             trendingItems={trendingItems}
+            recentlyAddedItems={recentlyAddedItems}
+            spotlight4kItems={spotlight4kItems}
             myListItems={myListItems}
             moviesRow={moviesRow}
             showsRow={showsRow}
@@ -1597,6 +1819,7 @@ export default function App() {
           setPlayingQueue([]);
           setPlayingQueueIndex(0);
           setPlayingQueueLabel(null);
+          setActiveWatchPartyCode(null);
         }}
         onProgressUpdated={handleProgressUpdated}
         onDailyUsageUpdated={(usage) => {
@@ -1659,6 +1882,13 @@ export default function App() {
         onSubmitKidsExitPin={handleSubmitKidsExitPin}
         onChangeQuickSwitchPrompt={setQuickSwitchPrompt}
         onSubmitQuickSwitchPrompt={handleSubmitQuickSwitchPrompt}
+        watchPartyLobbyOpen={watchPartyLobbyOpen}
+        activeWatchPartyCode={activeWatchPartyCode}
+        onCloseWatchPartyLobby={() => setWatchPartyLobbyOpen(false)}
+        onJoinWatchPartyRoom={(room) => void handleJoinWatchPartyRoom(room)}
+        onStartWatchPartyForMedia={(item, ep) => void handleStartWatchPartyForMedia(item, ep)}
+        onWatchPartyCodeChange={setActiveWatchPartyCode}
+        onSwitchWatchPartyMedia={(mediaId, episodeId) => void handleSwitchWatchPartyMedia(mediaId, episodeId)}
       />
     </div>
   );

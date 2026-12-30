@@ -22,6 +22,8 @@ CREATE TABLE user_profiles (
     pin_locked_until DATETIME NULL,
     is_primary TINYINT(1) NOT NULL DEFAULT 0,
     default_subtitle_code VARCHAR(16) NULL,
+    auto_skip_intro TINYINT(1) NOT NULL DEFAULT 0,
+    auto_play_trailers TINYINT(1) NOT NULL DEFAULT 0,
     notifications_read_at DATETIME NULL,
     blocked_genres_json JSON NULL,
     blocked_media_ids_json JSON NULL,
@@ -338,5 +340,38 @@ CREATE TABLE media_subtitles (
     CONSTRAINT fk_sub_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     CONSTRAINT fk_sub_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
     INDEX idx_sub_media_code (user_id, media_id, episode_id, code)
+) ENGINE=InnoDB;
+
+CREATE TABLE watch_party_rooms (
+    code CHAR(8) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    host_profile_id CHAR(36) NOT NULL,
+    host_profile_name VARCHAR(32) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    episode_id VARCHAR(64) NULL,
+    playing TINYINT(1) NOT NULL DEFAULT 0,
+    position_sec DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+    playback_rate DECIMAL(4,2) NOT NULL DEFAULT 1.00,
+    host_only_control TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_wp_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_wp_host FOREIGN KEY (host_profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    CONSTRAINT fk_wp_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_wp_user_time (user_id, updated_at DESC)
+) ENGINE=InnoDB;
+
+CREATE TABLE watch_party_reactions (
+    id CHAR(36) PRIMARY KEY,
+    room_code CHAR(8) NOT NULL,
+    profile_id CHAR(36) NOT NULL,
+    profile_name VARCHAR(32) NOT NULL,
+    avatar_key ENUM('crimson','obsidian','cobalt','amber','emerald','silver') NOT NULL DEFAULT 'crimson',
+    emoji VARCHAR(16) NOT NULL,
+    message VARCHAR(120) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_wpr_room FOREIGN KEY (room_code) REFERENCES watch_party_rooms(code) ON DELETE CASCADE,
+    CONSTRAINT fk_wpr_profile FOREIGN KEY (profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    INDEX idx_wpr_room_time (room_code, created_at DESC)
 ) ENGINE=InnoDB;
 

@@ -9,6 +9,8 @@ import { registerAuthRoutes } from './server/routes/authRoutes.ts';
 import { registerCatalogRoutes } from './server/routes/catalogRoutes.ts';
 import { registerProfileRoutes } from './server/routes/profileRoutes.ts';
 import { registerViewerRoutes } from './server/routes/viewerRoutes.ts';
+import { registerWatchPartyRoutes } from './server/routes/watchPartyRoutes.ts';
+import { attachWatchPartyWs } from './server/watchParty.ts';
 import {
   getClientIpHash,
   securityHeadersMiddleware,
@@ -52,6 +54,7 @@ async function startServer(): Promise<void> {
   registerProfileRoutes(app);
   registerCatalogRoutes(app);
   registerViewerRoutes(app);
+  registerWatchPartyRoutes(app);
   registerAdminRoutes(app);
 
   app.use('/api', (_req: Request, res: Response) => {
@@ -59,6 +62,7 @@ async function startServer(): Promise<void> {
   });
 
   const httpServer = http.createServer(app);
+  attachWatchPartyWs(httpServer);
 
   if (!IS_PROD) {
     const vite = await createViteServer({

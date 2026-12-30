@@ -23,6 +23,7 @@ interface AudioSubtitlesMenuProps {
   subtitleTracks: SubtitleTrackOption[];
   activeAudioCode: string;
   selectedSubtitleCode: string;
+  subtitleOffsetSec: number;
   captionStyle: CaptionStylePrefs;
   audioBoost: AudioBoostLevel;
   cinemaPreset: CinemaPreset;
@@ -32,6 +33,7 @@ interface AudioSubtitlesMenuProps {
   onToggleAmbientGlow: () => void;
   onSelectAudio: (code: string) => void;
   onSelectSubtitle: (code: string) => void;
+  onChangeSubtitleOffset: (next: number) => void;
   onChangeCaptionStyle: (next: CaptionStylePrefs) => void;
   onChangeAudioBoost: (next: AudioBoostLevel) => void;
   onChangeCinemaPreset: (next: CinemaPreset) => void;
@@ -44,6 +46,7 @@ export function AudioSubtitlesMenu({
   subtitleTracks,
   activeAudioCode,
   selectedSubtitleCode,
+  subtitleOffsetSec,
   captionStyle,
   audioBoost,
   cinemaPreset,
@@ -53,6 +56,7 @@ export function AudioSubtitlesMenu({
   onToggleAmbientGlow,
   onSelectAudio,
   onSelectSubtitle,
+  onChangeSubtitleOffset,
   onChangeCaptionStyle,
   onChangeAudioBoost,
   onChangeCinemaPreset,
@@ -206,6 +210,49 @@ export function AudioSubtitlesMenu({
               ))}
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Subtitle Timing Delay (-5s to +5s) */}
+      <div className="border-t border-white/10 pt-3 flex items-center justify-between gap-3">
+        <div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+            Subtitle Timing Delay
+          </div>
+          <div className="text-[10px] text-[#6B7280]">Shift captions -5.0s to +5.0s</div>
+        </div>
+        <div className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            disabled={subtitleOffsetSec <= -5}
+            onClick={() => onChangeSubtitleOffset(Math.max(-5, Math.round((subtitleOffsetSec - 0.5) * 2) / 2))}
+            aria-label="Advance subtitles by 0.5 seconds"
+            className="px-2 py-1 rounded-md bg-[#08090B] border border-white/10 text-[11px] font-mono-code text-[#D1D5DB] hover:text-white disabled:opacity-40"
+          >
+            -0.5s
+          </button>
+          <button
+            type="button"
+            disabled={subtitleOffsetSec === 0}
+            onClick={() => onChangeSubtitleOffset(0)}
+            aria-label="Reset subtitle delay"
+            className={`px-2 py-1 rounded-md border text-[11px] font-mono-code tabular-nums min-w-[54px] text-center transition-colors ${
+              subtitleOffsetSec !== 0
+                ? 'bg-[#E50914]/20 border-[#E50914]/50 text-white'
+                : 'bg-[#08090B] border-white/10 text-[#9CA3AF]'
+            }`}
+          >
+            {subtitleOffsetSec > 0 ? `+${subtitleOffsetSec.toFixed(1)}s` : `${subtitleOffsetSec.toFixed(1)}s`}
+          </button>
+          <button
+            type="button"
+            disabled={subtitleOffsetSec >= 5}
+            onClick={() => onChangeSubtitleOffset(Math.min(5, Math.round((subtitleOffsetSec + 0.5) * 2) / 2))}
+            aria-label="Delay subtitles by 0.5 seconds"
+            className="px-2 py-1 rounded-md bg-[#08090B] border border-white/10 text-[11px] font-mono-code text-[#D1D5DB] hover:text-white disabled:opacity-40"
+          >
+            +0.5s
+          </button>
         </div>
       </div>
 

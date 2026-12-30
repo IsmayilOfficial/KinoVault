@@ -303,6 +303,100 @@ final class CatalogController
         return $stmt->fetchAll();
     }
 
+    public static function getRecentlyAdded(array|string $profileOrRating, ?string $profileId = null): array
+    {
+        $profile = self::resolveProfileContext($profileOrRating, $profileId);
+        $maxRating = (string)$profile['max_rating'];
+        $profileId = $profile['id'] ?? $profileId;
+
+        $pdo = Database::connection();
+        $allowedRatings = self::allowedRatings($maxRating);
+        $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
+
+        $joins = '';
+        $params = [];
+        $watchlistSelect = '0 AS in_watchlist';
+        $favoriteSelect = '0 AS is_favorite';
+
+        if ($profileId !== null && $profileId !== '') {
+            $watchlistSelect = 'CASE WHEN w.media_id IS NOT NULL THEN 1 ELSE 0 END AS in_watchlist';
+            $favoriteSelect = 'CASE WHEN f.media_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite';
+            $joins = 'LEFT JOIN watchlist w ON w.media_id = m.id AND w.profile_id = ?
+                      LEFT JOIN favorites f ON f.media_id = m.id AND f.profile_id = ?';
+            $params[] = $profileId;
+            $params[] = $profileId;
+        }
+
+        $where = ['m.is_upcoming = 0', "m.maturity_rating IN ({$ratingPlaceholders})"];
+        $whereParams = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $where, $whereParams, 'm');
+        $params = array_merge($params, $whereParams);
+        $whereSql = implode(' AND ', $where);
+
+        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
+                       m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
+                       m.maturity_rating, m.quality, m.audio_format, m.audio_tracks_json, m.subtitle_tracks_json,
+                       m.backdrop_url, m.is_featured, m.is_custom, m.trending_rank, m.view_count, m.popularity_score,
+                       m.is_upcoming, m.release_date_label, m.release_status,
+                       {$watchlistSelect}, {$favoriteSelect}
+                FROM media_items m
+                {$joins}
+                WHERE {$whereSql}
+                ORDER BY m.is_custom DESC, m.created_at DESC, m.release_year DESC
+                LIMIT 12";
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    public static function get4kHdrSpotlight(array|string $profileOrRating, ?string $profileId = null): array
+    {
+        $profile = self::resolveProfileContext($profileOrRating, $profileId);
+        $maxRating = (string)$profile['max_rating'];
+        $profileId = $profile['id'] ?? $profileId;
+
+        $pdo = Database::connection();
+        $allowedRatings = self::allowedRatings($maxRating);
+        $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
+
+        $joins = '';
+        $params = [];
+        $watchlistSelect = '0 AS in_watchlist';
+        $favoriteSelect = '0 AS is_favorite';
+
+        if ($profileId !== null && $profileId !== '') {
+            $watchlistSelect = 'CASE WHEN w.media_id IS NOT NULL THEN 1 ELSE 0 END AS in_watchlist';
+            $favoriteSelect = 'CASE WHEN f.media_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite';
+            $joins = 'LEFT JOIN watchlist w ON w.media_id = m.id AND w.profile_id = ?
+                      LEFT JOIN favorites f ON f.media_id = m.id AND f.profile_id = ?';
+            $params[] = $profileId;
+            $params[] = $profileId;
+        }
+
+        $where = ['m.is_upcoming = 0', "m.quality = '4K HDR'", "m.maturity_rating IN ({$ratingPlaceholders})"];
+        $whereParams = $allowedRatings;
+        self::appendProfileBlockClauses($profile, $where, $whereParams, 'm');
+        $params = array_merge($params, $whereParams);
+        $whereSql = implode(' AND ', $where);
+
+        $sql = "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis, m.explanation,
+                       m.director, m.cast_list, m.release_year, m.country, m.duration_label, m.duration_seconds,
+                       m.maturity_rating, m.quality, m.audio_format, m.audio_tracks_json, m.subtitle_tracks_json,
+                       m.backdrop_url, m.is_featured, m.is_custom, m.trending_rank, m.view_count, m.popularity_score,
+                       m.is_upcoming, m.release_date_label, m.release_status,
+                       {$watchlistSelect}, {$favoriteSelect}
+                FROM media_items m
+                {$joins}
+                WHERE {$whereSql}
+                ORDER BY m.popularity_score DESC, m.view_count DESC
+                LIMIT 12";
+
+        $stmt = $pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
     public static function getTrending(array|string $profileOrRating, ?string $profileId = null): array
     {
         $profile = self::resolveProfileContext($profileOrRating, $profileId);
@@ -3208,5 +3302,287 @@ final class CatalogController
             'matches' => array_slice($matches, 0, 12),
         ];
     }
+
+    public static function batchWatchlist(array $profile, array $mediaIds, string $action): array
+    {
+        $cleanAction = $action === 'remove' ? 'remove' : ($action === 'add' ? 'add' : '');
+        if ($cleanAction === '' || empty($mediaIds)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Select titles and choose add or remove.'];
+        }
+        $pdo = Database::connection();
+        $profileId = (string)$profile['id'];
+        $count = 0;
+
+        foreach (array_slice($mediaIds, 0, 60) as $rawId) {
+            if (!is_string($rawId) || trim($rawId) === '') {
+                continue;
+            }
+            $media = self::findById(trim($rawId));
+            if (!$media || ProfileController::isMediaBlockedForProfile($profile, $media)) {
+                continue;
+            }
+            if ($cleanAction === 'add') {
+                $stmt = $pdo->prepare('INSERT IGNORE INTO watchlist (profile_id, media_id) VALUES (:pid, :mid)');
+                $stmt->execute([':pid' => $profileId, ':mid' => (string)$media['id']]);
+                $count += $stmt->rowCount();
+            } else {
+                $stmt = $pdo->prepare('DELETE FROM watchlist WHERE profile_id = :pid AND media_id = :mid');
+                $stmt->execute([':pid' => $profileId, ':mid' => (string)$media['id']]);
+                $count += $stmt->rowCount();
+            }
+        }
+        return ['ok' => true, 'status' => 200, 'action' => $cleanAction, 'count' => $count];
+    }
+
+    public static function batchCollectionItems(
+        string $userId,
+        array $profile,
+        string $collectionId,
+        array $mediaIds,
+        string $action = 'add'
+    ): array {
+        if (trim($collectionId) === '' || empty($mediaIds)) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Collection ID and titles are required.'];
+        }
+        $pdo = Database::connection();
+        $colStmt = $pdo->prepare('SELECT * FROM collections WHERE id = :cid AND user_id = :uid LIMIT 1');
+        $colStmt->execute([':cid' => $collectionId, ':uid' => $userId]);
+        $col = $colStmt->fetch();
+        if (!$col) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Collection not found.'];
+        }
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        if ((string)$col['created_by_profile_id'] !== (string)$profile['id'] && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Only the collection creator or admin can modify items.'];
+        }
+
+        $cleanAction = $action === 'remove' ? 'remove' : 'add';
+        $changed = 0;
+        foreach (array_slice($mediaIds, 0, 60) as $rawId) {
+            if (!is_string($rawId) || trim($rawId) === '') {
+                continue;
+            }
+            $media = self::findById(trim($rawId));
+            if (!$media || ProfileController::isMediaBlockedForProfile($profile, $media)) {
+                continue;
+            }
+            if ($cleanAction === 'add') {
+                $stmt = $pdo->prepare('INSERT IGNORE INTO collection_items (collection_id, media_id, sort_order) VALUES (:cid, :mid, 0)');
+                $stmt->execute([':cid' => $collectionId, ':mid' => (string)$media['id']]);
+                $changed += $stmt->rowCount();
+            } else {
+                $stmt = $pdo->prepare('DELETE FROM collection_items WHERE collection_id = :cid AND media_id = :mid');
+                $stmt->execute([':cid' => $collectionId, ':mid' => (string)$media['id']]);
+                $changed += $stmt->rowCount();
+            }
+        }
+        $pdo->prepare('UPDATE collections SET updated_at = CURRENT_TIMESTAMP WHERE id = :cid')->execute([':cid' => $collectionId]);
+        return ['ok' => true, 'status' => 200, 'changed_count' => $changed];
+    }
+
+    private static function formatWatchPartyRoomRow(array $row, \PDO $pdo): array
+    {
+        $reactStmt = $pdo->prepare(
+            'SELECT id, profile_id, profile_name, avatar_key, emoji, message, created_at
+             FROM watch_party_reactions
+             WHERE room_code = ?
+             ORDER BY created_at DESC
+             LIMIT 25'
+        );
+        $reactStmt->execute([(string)$row['code']]);
+        $reactions = array_reverse($reactStmt->fetchAll() ?: []);
+
+        return [
+            'code' => (string)$row['code'],
+            'host_profile_id' => (string)$row['host_profile_id'],
+            'host_profile_name' => (string)$row['host_profile_name'],
+            'media_id' => (string)$row['media_id'],
+            'media_title' => (string)($row['media_title'] ?? ''),
+            'backdrop_url' => (string)($row['backdrop_url'] ?? ''),
+            'maturity_rating' => (string)($row['maturity_rating'] ?? 'PG-13'),
+            'episode_id' => $row['episode_id'] ?: null,
+            'playing' => (int)($row['playing'] ?? 0) === 1,
+            'position_sec' => (float)($row['position_sec'] ?? 0),
+            'playback_rate' => (float)($row['playback_rate'] ?? 1.0),
+            'host_only_control' => (int)($row['host_only_control'] ?? 0) === 1,
+            'reactions' => $reactions,
+            'updated_at' => (string)$row['updated_at'],
+        ];
+    }
+
+    public static function listWatchParties(string $userId, array $profile): array
+    {
+        $pdo = Database::connection();
+        $pdo->prepare('DELETE FROM watch_party_rooms WHERE user_id = ? AND updated_at < DATE_SUB(NOW(), INTERVAL 6 HOUR)')
+            ->execute([$userId]);
+        $stmt = $pdo->prepare(
+            'SELECT wp.*, m.title AS media_title, m.backdrop_url, m.maturity_rating
+             FROM watch_party_rooms wp
+             INNER JOIN media_items m ON m.id = wp.media_id
+             WHERE wp.user_id = ?
+             ORDER BY wp.updated_at DESC
+             LIMIT 12'
+        );
+        $stmt->execute([$userId]);
+        $rows = $stmt->fetchAll() ?: [];
+        $rooms = [];
+        foreach ($rows as $row) {
+            $media = self::findById((string)$row['media_id']);
+            if ($media && !ProfileController::isMediaBlockedForProfile($profile, $media)) {
+                $rooms[] = self::formatWatchPartyRoomRow($row, $pdo);
+            }
+        }
+        return $rooms;
+    }
+
+    public static function getWatchPartyRoom(string $userId, array $profile, string $code): array
+    {
+        $cleanCode = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim($code))) ?: '';
+        if ($cleanCode === '') {
+            return ['ok' => false, 'status' => 400, 'error' => 'Valid Watch Party code required.'];
+        }
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare(
+            'SELECT wp.*, m.title AS media_title, m.backdrop_url, m.maturity_rating
+             FROM watch_party_rooms wp
+             INNER JOIN media_items m ON m.id = wp.media_id
+             WHERE wp.code = ? AND wp.user_id = ?
+             LIMIT 1'
+        );
+        $stmt->execute([$cleanCode, $userId]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Watch Party room not found or ended.'];
+        }
+        $media = self::findById((string)$row['media_id']);
+        if (!$media || ProfileController::isMediaBlockedForProfile($profile, $media)) {
+            return ['ok' => false, 'status' => 403, 'error' => 'This Watch Party title is restricted for your profile.'];
+        }
+        return ['ok' => true, 'status' => 200, 'room' => self::formatWatchPartyRoomRow($row, $pdo)];
+    }
+
+    public static function createWatchParty(string $userId, array $profile, string $mediaId, ?string $episodeId = null, float $positionSec = 0.0, bool $hostOnlyControl = false): array
+    {
+        if (ProfileController::isDailyLimitReached($profile)) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Daily screen-time limit reached for this profile.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (ProfileController::isMediaBlockedForProfile($profile, $media)) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+
+        $pdo = Database::connection();
+        $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        $code = '';
+        for ($i = 0; $i < 6; $i++) {
+            $code .= $alphabet[random_int(0, strlen($alphabet) - 1)];
+        }
+        $maxDur = max(1.0, (float)($media['duration_seconds'] ?? 36000));
+        $clampedPos = max(0.0, min($maxDur, round($positionSec, 2)));
+
+        $pdo->prepare(
+            'INSERT INTO watch_party_rooms
+             (code, user_id, host_profile_id, host_profile_name, media_id, episode_id, playing, position_sec, playback_rate, host_only_control)
+             VALUES (:code, :uid, :hpid, :hpname, :mid, :eid, 0, :pos, 1.00, :lock)'
+        )->execute([
+            ':code' => $code,
+            ':uid' => $userId,
+            ':hpid' => (string)$profile['id'],
+            ':hpname' => mb_substr((string)$profile['name'], 0, 32),
+            ':mid' => (string)$media['id'],
+            ':eid' => ($episodeId !== null && $episodeId !== '') ? $episodeId : null,
+            ':pos' => $clampedPos,
+            ':lock' => $hostOnlyControl ? 1 : 0,
+        ]);
+
+        return self::getWatchPartyRoom($userId, $profile, $code);
+    }
+
+    public static function syncWatchPartyRoom(string $userId, array $profile, string $code, array $input): array
+    {
+        $res = self::getWatchPartyRoom($userId, $profile, $code);
+        if (!$res['ok']) {
+            return $res;
+        }
+        $room = $res['room'];
+        $isHost = $room['host_profile_id'] === (string)$profile['id'];
+        if (!empty($room['host_only_control']) && !$isHost) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Host-only playback control is active.'];
+        }
+
+        $playing = array_key_exists('playing', $input) ? (!empty($input['playing']) ? 1 : 0) : ($room['playing'] ? 1 : 0);
+        $positionSec = array_key_exists('position_sec', $input) ? max(0.0, min(86400.0, (float)$input['position_sec'])) : (float)$room['position_sec'];
+        $rate = array_key_exists('playback_rate', $input) ? (float)$input['playback_rate'] : (float)$room['playback_rate'];
+        if (!in_array($rate, [0.5, 0.75, 1.0, 1.25, 1.5, 2.0], true)) {
+            $rate = 1.0;
+        }
+        $lock = ($isHost && array_key_exists('host_only_control', $input)) ? (!empty($input['host_only_control']) ? 1 : 0) : ($room['host_only_control'] ? 1 : 0);
+
+        $pdo = Database::connection();
+        $pdo->prepare(
+            'UPDATE watch_party_rooms
+             SET playing = :playing, position_sec = :pos, playback_rate = :rate, host_only_control = :lock
+             WHERE code = :code AND user_id = :uid'
+        )->execute([
+            ':playing' => $playing,
+            ':pos' => round($positionSec, 2),
+            ':rate' => $rate,
+            ':lock' => $lock,
+            ':code' => $room['code'],
+            ':uid' => $userId,
+        ]);
+
+        return self::getWatchPartyRoom($userId, $profile, $room['code']);
+    }
+
+    public static function sendWatchPartyReaction(string $userId, array $profile, string $code, string $emoji, string $rawMessage = ''): array
+    {
+        $res = self::getWatchPartyRoom($userId, $profile, $code);
+        if (!$res['ok']) {
+            return $res;
+        }
+        $allowed = ['🍿', '🔥', '❤️', '😂', '😮', '👏', '🎬', '⚡'];
+        $cleanEmoji = in_array(trim($emoji), $allowed, true) ? trim($emoji) : '🍿';
+        $cleanMsg = mb_substr(trim(strip_tags($rawMessage)), 0, 120);
+
+        $pdo = Database::connection();
+        $id = Database::uuidV4();
+        $pdo->prepare(
+            'INSERT INTO watch_party_reactions (id, room_code, profile_id, profile_name, avatar_key, emoji, message)
+             VALUES (:id, :code, :pid, :pname, :av, :emoji, :msg)'
+        )->execute([
+            ':id' => $id,
+            ':code' => $res['room']['code'],
+            ':pid' => (string)$profile['id'],
+            ':pname' => mb_substr((string)$profile['name'], 0, 32),
+            ':av' => (string)($profile['avatar_key'] ?? 'crimson'),
+            ':emoji' => $cleanEmoji,
+            ':msg' => $cleanMsg !== '' ? $cleanMsg : null,
+        ]);
+        $pdo->prepare('UPDATE watch_party_rooms SET updated_at = CURRENT_TIMESTAMP WHERE code = ?')
+            ->execute([$res['room']['code']]);
+
+        return self::getWatchPartyRoom($userId, $profile, $res['room']['code']);
+    }
+
+    public static function endWatchPartyRoom(string $userId, array $profile, string $code): array
+    {
+        $res = self::getWatchPartyRoom($userId, $profile, $code);
+        if (!$res['ok']) {
+            return $res;
+        }
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        if ($res['room']['host_profile_id'] !== (string)$profile['id'] && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Only the Watch Party host or household admin can end this room.'];
+        }
+        $pdo = Database::connection();
+        $pdo->prepare('DELETE FROM watch_party_rooms WHERE code = ? AND user_id = ?')
+            ->execute([$res['room']['code'], $userId]);
+        return ['ok' => true, 'status' => 200];
+    }
 }
+
 

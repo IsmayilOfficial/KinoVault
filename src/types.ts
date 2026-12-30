@@ -58,6 +58,8 @@ export interface UserProfile {
   dailyWatchDate?: string;
   kidsExitPinRequired?: boolean;
   hasKidsExitPin?: boolean;
+  autoSkipIntro?: boolean;
+  autoPlayTrailers?: boolean;
 }
 
 export interface ProfileTopGenreStat {
@@ -532,4 +534,71 @@ export interface MovieNightResponse {
   profiles: Pick<UserProfile, 'id' | 'name' | 'avatarKey' | 'isKids' | 'maxRating'>[];
   matches: MovieNightMatchItem[];
 }
+
+export interface WatchPartyParticipant {
+  clientId: string;
+  profileId: string;
+  profileName: string;
+  avatarKey: AvatarKey;
+  isHost: boolean;
+  positionSec: number;
+  joinedAt: number;
+}
+
+export interface WatchPartyReaction {
+  id: string;
+  profileId: string;
+  profileName: string;
+  avatarKey: AvatarKey;
+  emoji: string;
+  message?: string;
+  createdAt: number;
+}
+
+export interface WatchPartyRoom {
+  code: string;
+  hostProfileId: string;
+  hostProfileName: string;
+  mediaId: string;
+  mediaTitle: string;
+  mediaType: MediaType;
+  backdropUrl: string;
+  maturityRating: MaturityRating;
+  episodeId: string | null;
+  episodeTitle: string | null;
+  seasonNumber: number | null;
+  episodeNumber: number | null;
+  playing: boolean;
+  positionSec: number;
+  playbackRate: number;
+  hostOnlyControl: boolean;
+  participants: WatchPartyParticipant[];
+  reactions: WatchPartyReaction[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WatchPartyListResponse {
+  rooms: WatchPartyRoom[];
+}
+
+export type WatchPartyServerEvent =
+  | { type: 'party:init'; room: WatchPartyRoom; selfClientId: string }
+  | { type: 'party:presence'; room: WatchPartyRoom }
+  | {
+      type: 'party:sync';
+      playing: boolean;
+      positionSec: number;
+      playbackRate: number;
+      hostOnlyControl: boolean;
+      mediaId: string;
+      episodeId: string | null;
+      updatedByProfileId: string;
+      updatedByProfileName: string;
+      updatedAt: number;
+      reason: 'play' | 'pause' | 'seek' | 'rate' | 'media' | 'lock' | 'sync';
+    }
+  | { type: 'party:reaction'; reaction: WatchPartyReaction }
+  | { type: 'party:ended'; code: string; reason: string }
+  | { type: 'party:error'; message: string };
 

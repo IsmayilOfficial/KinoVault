@@ -260,6 +260,8 @@ export function sanitizeProfile(profile: ProfileRecord) {
     dailyWatchDate: getTodayDateKey(),
     kidsExitPinRequired: Boolean(profile.isKids && profile.kidsExitPinRequired),
     hasKidsExitPin: Boolean(profile.kidsExitPinHash),
+    autoSkipIntro: Boolean(profile.autoSkipIntro),
+    autoPlayTrailers: Boolean(profile.autoPlayTrailers),
   };
 }
 

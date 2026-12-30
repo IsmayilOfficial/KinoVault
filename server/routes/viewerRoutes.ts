@@ -248,6 +248,39 @@ export function registerViewerRoutes(app: Express): void {
     res.json({ mediaId: media.id, inWatchlist });
   });
 
+  app.post('/api/watchlist/batch', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const rawIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const action = req.body?.action === 'remove' ? 'remove' : req.body?.action === 'add' ? 'add' : '';
+    if (!action || rawIds.length === 0) {
+      res.status(400).json({ error: 'mediaIds array and action ("add" or "remove") are required.' });
+      return;
+    }
+
+    const store = loadStore();
+    const updatedIds: string[] = [];
+    const now = Date.now();
+    for (const rawId of rawIds.slice(0, 60)) {
+      if (typeof rawId !== 'string') continue;
+      const media = findAnyAccountMediaById(account.id, rawId.trim(), store);
+      if (!media || !isMediaAllowedForProfile(media, profile!)) continue;
+      const existingIdx = store.watchlist.findIndex((w) => w.profileId === profile!.id && w.mediaId === media.id);
+      if (action === 'add') {
+        if (existingIdx === -1) {
+          store.watchlist.push({ profileId: profile!.id, mediaId: media.id, addedAt: now });
+          updatedIds.push(media.id);
+        }
+      } else {
+        if (existingIdx >= 0) {
+          store.watchlist.splice(existingIdx, 1);
+          updatedIds.push(media.id);
+        }
+      }
+    }
+    saveStore(store);
+    res.json({ action, updatedIds, count: updatedIds.length });
+  });
+
   app.get('/api/reminders', requireActiveProfile, (req: Request, res: Response) => {
     const { account, activeProfile: profile } = req.auth!;
     const store = loadStore();
@@ -433,6 +466,53 @@ export function registerViewerRoutes(app: Express): void {
     res.json({
       collection: serializeCollectionForProfile(col, account.id, profile!, store),
       added,
+    });
+  });
+
+  app.post('/api/collections/:id/items/batch', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const rawIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const action = req.body?.action === 'remove' ? 'remove' : 'add';
+    if (rawIds.length === 0) {
+      res.status(400).json({ error: 'mediaIds array is required.' });
+      return;
+    }
+
+    const store = loadStore();
+    const col = store.collections.find((c) => c.id === req.params.id && c.accountId === account.id);
+    if (!col) {
+      res.status(404).json({ error: 'Collection not found.' });
+      return;
+    }
+    const isAdmin = Boolean(profile!.isPrimary && !profile!.isKids);
+    if (col.createdByProfileId !== profile!.id && !isAdmin) {
+      res.status(403).json({ error: 'Only the collection creator or primary admin can modify items.' });
+      return;
+    }
+
+    let changedCount = 0;
+    for (const rawId of rawIds.slice(0, 60)) {
+      if (typeof rawId !== 'string') continue;
+      const media = findAnyAccountMediaById(account.id, rawId.trim(), store);
+      if (!media || !isMediaAllowedForProfile(media, profile!)) continue;
+      const idx = col.mediaIds.indexOf(media.id);
+      if (action === 'add') {
+        if (idx === -1 && col.mediaIds.length < 50) {
+          col.mediaIds.push(media.id);
+          changedCount += 1;
+        }
+      } else {
+        if (idx >= 0) {
+          col.mediaIds.splice(idx, 1);
+          changedCount += 1;
+        }
+      }
+    }
+    col.updatedAt = Date.now();
+    saveStore(store);
+    res.json({
+      collection: serializeCollectionForProfile(col, account.id, profile!, store),
+      changedCount,
     });
   });
 

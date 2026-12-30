@@ -1,6 +1,6 @@
-import type { RefObject } from 'react';
-import { ChevronDown, Film, Loader2, RotateCcw, Search } from 'lucide-react';
-import type { CatalogSort, MaturityRating, MediaItem, ReleaseStatus } from '../types';
+import { useEffect, useState, type RefObject } from 'react';
+import { CheckSquare, ChevronDown, Film, FolderPlus, Loader2, Plus, RotateCcw, Search, Trash2, X } from 'lucide-react';
+import type { CatalogSort, CollectionItem, MaturityRating, MediaItem, ReleaseStatus } from '../types';
 import { BrowseSavedBar, type SavedBrowseFilter } from './BrowseSavedBar';
 import { CinemaCard } from './CinemaCard';
 
@@ -52,6 +52,9 @@ interface BrowseViewProps {
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
+  collections?: CollectionItem[];
+  onBatchWatchlist?: (mediaIds: string[], action: 'add' | 'remove') => Promise<void>;
+  onBatchAddCollection?: (collectionId: string, mediaIds: string[]) => Promise<void>;
 }
 
 export function BrowseView({
@@ -100,7 +103,34 @@ export function BrowseView({
   onMoreInfo,
   onToggleWatchlist,
   onToggleFavorite,
+  collections = [],
+  onBatchWatchlist,
+  onBatchAddCollection,
 }: BrowseViewProps) {
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const editableCollections = collections.filter((c) => c.canEdit);
+  const [targetCollectionId, setTargetCollectionId] = useState<string>(editableCollections[0]?.id ?? '');
+
+  useEffect(() => {
+    if (!targetCollectionId && editableCollections[0]?.id) {
+      setTargetCollectionId(editableCollections[0].id);
+    }
+  }, [editableCollections, targetCollectionId]);
+
+  useEffect(() => {
+    if (!selectMode) {
+      setSelectedIds([]);
+    }
+  }, [selectMode]);
+
+  const toggleSelectItem = (item: MediaItem) => {
+    setSelectedIds((prev) =>
+      prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
+    );
+  };
+
   const hasActiveFilters =
     selectedGenre !== 'All Titles' ||
     selectedType !== 'all' ||
@@ -284,10 +314,25 @@ export function BrowseView({
             </label>
           </div>
 
-          <div className="flex items-center gap-3 ml-auto">
+          <div className="flex items-center gap-2.5 ml-auto">
             <span className="font-mono-code tabular-nums text-xs text-[#9CA3AF] whitespace-nowrap">
               {browseItems.length} of {browseTotalCount}
             </span>
+            {(onBatchWatchlist || onBatchAddCollection) && browseItems.length > 0 && (
+              <button
+                type="button"
+                aria-pressed={selectMode}
+                onClick={() => setSelectMode((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                  selectMode
+                    ? 'bg-[#E50914] border-[#E50914] text-white'
+                    : 'bg-[#1D2029] hover:bg-[#262A36] border-white/15 text-white'
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5" />
+                {selectMode ? 'Done Selecting' : 'Select Titles'}
+              </button>
+            )}
             {hasActiveFilters && (
               <button
                 type="button"
@@ -300,6 +345,118 @@ export function BrowseView({
             )}
           </div>
         </div>
+
+        {selectMode && (
+          <div
+            role="region"
+            aria-label="Batch selection actions"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#161922] border border-[#E50914]/45 px-4 py-3 shadow-lg"
+          >
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-mono-code tabular-nums text-xs font-semibold text-white">
+                {selectedIds.length} selected
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(browseItems.map((m) => m.id))}
+                className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-xs text-white transition-colors"
+              >
+                Select All Visible
+              </button>
+              {selectedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="px-2.5 py-1 rounded-md bg-white/5 hover:bg-white/15 text-xs text-[#D1D5DB] transition-colors"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {onBatchWatchlist && (
+                <>
+                  <button
+                    type="button"
+                    disabled={batchBusy || selectedIds.length === 0}
+                    onClick={async () => {
+                      setBatchBusy(true);
+                      try {
+                        await onBatchWatchlist(selectedIds, 'add');
+                      } finally {
+                        setBatchBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#C80812] disabled:opacity-45 text-xs font-semibold text-white transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Add to My List
+                  </button>
+                  <button
+                    type="button"
+                    disabled={batchBusy || selectedIds.length === 0}
+                    onClick={async () => {
+                      setBatchBusy(true);
+                      try {
+                        await onBatchWatchlist(selectedIds, 'remove');
+                      } finally {
+                        setBatchBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#08090B] hover:bg-white/10 disabled:opacity-45 border border-white/15 text-xs font-medium text-[#FCA5A5] transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Remove from My List
+                  </button>
+                </>
+              )}
+
+              {onBatchAddCollection && editableCollections.length > 0 && (
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    aria-label="Target collection for batch add"
+                    value={targetCollectionId}
+                    onChange={(e) => setTargetCollectionId(e.target.value)}
+                    className="bg-[#08090B] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#E50914]"
+                  >
+                    {editableCollections.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={batchBusy || selectedIds.length === 0 || !targetCollectionId}
+                    onClick={async () => {
+                      if (!targetCollectionId) return;
+                      setBatchBusy(true);
+                      try {
+                        await onBatchAddCollection(targetCollectionId, selectedIds);
+                      } finally {
+                        setBatchBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-45 text-xs font-medium text-white transition-colors"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5 text-[#E50914]" />
+                    Add to Collection
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setSelectMode(false)}
+                aria-label="Exit selection mode"
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         <BrowseSavedBar
           recentSearches={recentSearches}
@@ -405,6 +562,9 @@ export function BrowseView({
                 item={item}
                 variant="browse"
                 isKeyboardSelected={selectedBrowseIndex === idx}
+                selectable={selectMode}
+                selected={selectedIds.includes(item.id)}
+                onToggleSelect={toggleSelectItem}
                 onPlay={onPlay}
                 onMoreInfo={onMoreInfo}
                 onToggleWatchlist={onToggleWatchlist}

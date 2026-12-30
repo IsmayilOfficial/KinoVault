@@ -14,12 +14,15 @@ export interface CaptionStylePrefs {
 export interface StoredPlayerPrefs {
   playbackRate: number;
   subtitleCode: string;
+  subtitleOffsetSec: number;
   volume: number;
   muted: boolean;
   captionStyle: CaptionStylePrefs;
   audioBoost: AudioBoostLevel;
   cinemaPreset: CinemaPreset;
 }
+
+export const WATCH_PARTY_EMOJIS = ['🍿', '🔥', '❤️', '😂', '😮', '👏', '🎬', '⚡'] as const;
 
 export const AUDIO_BOOST_OPTIONS: { value: AudioBoostLevel; label: string }[] = [
   { value: 1, label: '100%' },
@@ -76,6 +79,7 @@ export const SHORTCUT_ITEMS: { keys: string[]; label: string }[] = [
   { keys: ['S'], label: 'Skip Recap or Intro (when shown)' },
   { keys: ['B'], label: 'Open / close bookmarks & notes' },
   { keys: ['L'], label: 'Open / close chapters list' },
+  { keys: ['W'], label: 'Open / close Watch Party panel' },
   { keys: ['P'], label: 'Toggle Picture-in-Picture' },
   { keys: ['C'], label: 'Toggle audio & subtitles menu' },
   { keys: ['M'], label: 'Mute or unmute audio' },
@@ -124,6 +128,7 @@ export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
   const fallback: StoredPlayerPrefs = {
     playbackRate: 1,
     subtitleCode: 'off',
+    subtitleOffsetSec: 0,
     volume: 0.8,
     muted: false,
     captionStyle: { size: 'md', bgOpacity: 80 },
@@ -143,6 +148,9 @@ export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
       typeof parsed.subtitleCode === 'string' && parsed.subtitleCode.length <= 24
         ? parsed.subtitleCode
         : 'off';
+    const rawOffset = typeof parsed.subtitleOffsetSec === 'number' && Number.isFinite(parsed.subtitleOffsetSec)
+      ? Math.max(-5, Math.min(5, Math.round(parsed.subtitleOffsetSec * 2) / 2))
+      : 0;
     const vol =
       typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
         ? Math.max(0, Math.min(1, parsed.volume))
@@ -167,6 +175,7 @@ export function loadPlayerPrefs(profileId?: string): StoredPlayerPrefs {
     return {
       playbackRate: rate,
       subtitleCode: sub,
+      subtitleOffsetSec: rawOffset,
       volume: vol,
       muted: Boolean(parsed.muted),
       captionStyle,

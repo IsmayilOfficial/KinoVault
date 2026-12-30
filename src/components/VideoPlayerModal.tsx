@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { ArrowLeft, Clock, FastForward, Keyboard, ListVideo, MessageSquareWarning, Rewind, Shield, Zap } from 'lucide-react';
+import { useWatchPartySocket, type RemoteSyncPayload } from '../hooks/useWatchPartySocket';
 import { ApiError, apiRequest } from '../lib/api';
 import type {
   AudioTrackOption,
@@ -13,11 +14,13 @@ import type {
   StreamTicketResponse,
   SubtitleCueItem,
   SubtitleTrackOption,
+  WatchPartyRoom,
 } from '../types';
 import { useToast } from './ToastContainer';
 import { PlayerBookmarksMenu } from './player/PlayerBookmarksMenu';
 import { PlayerControlsBar } from './player/PlayerControlsBar';
 import { AudioSubtitlesMenu, ChaptersMenu, SleepTimerMenu } from './player/PlayerMenus';
+import { WatchPartyDrawer } from './player/WatchPartyDrawer';
 import {
   ShortcutsOverlay,
   SkipMarkerButton,
@@ -59,9 +62,13 @@ interface VideoPlayerModalProps {
   onPlayQueueItem?: (index: number) => void;
   profileId?: string;
   defaultSubtitleCode?: string | null;
+  autoSkipIntro?: boolean;
   dailyLimitMinutes?: number | null;
   dailyWatchSeconds?: number;
   initialPositionSeconds?: number | null;
+  watchPartyCode?: string | null;
+  onWatchPartyCodeChange?: (code: string | null) => void;
+  onSwitchWatchPartyMedia?: (mediaId: string, episodeId?: string | null) => void;
   onClose: () => void;
   onProgressUpdated: (mediaId: string, positionSeconds: number, episodeId?: string | null) => void;
   onDailyUsageUpdated?: (usage: {
@@ -85,9 +92,13 @@ export function VideoPlayerModal({
   onPlayQueueItem,
   profileId,
   defaultSubtitleCode = null,
+  autoSkipIntro = false,
   dailyLimitMinutes = null,
   dailyWatchSeconds = 0,
   initialPositionSeconds = null,
+  watchPartyCode = null,
+  onWatchPartyCodeChange,
+  onSwitchWatchPartyMedia,
   onClose,
   onProgressUpdated,
   onDailyUsageUpdated,
@@ -107,6 +118,10 @@ export function VideoPlayerModal({
   const suppressNextClickRef = useRef<boolean>(false);
   const pendingTapRef = useRef<{ time: number; zone: 'left' | 'right' | 'center'; timer: number | null } | null>(null);
   const seekHudTimerRef = useRef<number | null>(null);
+  const autoSkippedIntroKeyRef = useRef<string | null>(null);
+  const isRemoteSyncRef = useRef<boolean>(false);
+  const remoteSyncTimerRef = useRef<number | null>(null);
+  const pendingRemoteSyncRef = useRef<RemoteSyncPayload | null>(null);
 
   const initialPrefs = useMemo(() => loadPlayerPrefs(profileId), [profileId]);
 
@@ -174,10 +189,15 @@ export function VideoPlayerModal({
   const [selectedSubtitleCode, setSelectedSubtitleCode] = useState<string>(() =>
     resolvePreferredSubtitle(effectiveDefaultSub)
   );
+  const [subtitleOffsetSec, setSubtitleOffsetSec] = useState<number>(initialPrefs.subtitleOffsetSec);
+  const [loopA, setLoopA] = useState<number | null>(null);
+  const [loopB, setLoopB] = useState<number | null>(null);
   const [trackMenuOpen, setTrackMenuOpen] = useState(false);
   const [chaptersMenuOpen, setChaptersMenuOpen] = useState(false);
   const [bookmarksMenuOpen, setBookmarksMenuOpen] = useState(false);
   const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
+  const [watchPartyOpen, setWatchPartyOpen] = useState<boolean>(Boolean(watchPartyCode));
+  const [creatingWatchParty, setCreatingWatchParty] = useState(false);
   const [sleepTimerMode, setSleepTimerMode] = useState<SleepTimerMode>('off');
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
   const [sleepPausedVisible, setSleepPausedVisible] = useState(false);
@@ -191,23 +211,116 @@ export function VideoPlayerModal({
 
   const pipSupported = typeof document !== 'undefined' && Boolean(document.pictureInPictureEnabled);
 
+  const applyRemotePlayback = useCallback(
+    (payload: RemoteSyncPayload) => {
+      if (payload.mediaId !== item.id || (payload.episodeId ?? null) !== (episode?.id ?? null)) {
+        pendingRemoteSyncRef.current = payload;
+        onSwitchWatchPartyMedia?.(payload.mediaId, payload.episodeId ?? null);
+        return;
+      }
+      const vid = videoRef.current;
+      if (!vid) {
+        pendingRemoteSyncRef.current = payload;
+        return;
+      }
+      pendingRemoteSyncRef.current = null;
+      isRemoteSyncRef.current = true;
+      if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
+      remoteSyncTimerRef.current = window.setTimeout(() => {
+        isRemoteSyncRef.current = false;
+      }, 380);
+
+      setPlaybackRate(payload.playbackRate);
+      vid.playbackRate = payload.playbackRate;
+      if (
+        payload.type === 'init' ||
+        payload.reason === 'seek' ||
+        payload.reason === 'media' ||
+        Math.abs(vid.currentTime - payload.positionSec) > 1.25
+      ) {
+        const clamped = Math.max(0, Math.min(vid.duration || duration || 36000, payload.positionSec));
+        vid.currentTime = clamped;
+        setCurrentTime(clamped);
+      }
+      if (payload.playing) {
+        if (vid.paused) void vid.play().catch(() => {});
+      } else if (!vid.paused) {
+        vid.pause();
+      }
+    },
+    [duration, episode?.id, item.id, onSwitchWatchPartyMedia]
+  );
+
+  const {
+    room: watchPartyRoom,
+    connected: watchPartyConnected,
+    reconnecting: watchPartyReconnecting,
+    floatingReactions,
+    sendPlayback: sendWatchPartyPlayback,
+    sendReaction: sendWatchPartyReaction,
+    sendHeartbeat: sendWatchPartyHeartbeat,
+    requestSync: requestWatchPartySync,
+    endParty: endWatchPartyRoom,
+  } = useWatchPartySocket({
+    code: watchPartyCode,
+    onRemoteSync: applyRemotePlayback,
+    onPartyEnded: (reason) => {
+      onWatchPartyCodeChange?.(null);
+      setWatchPartyOpen(false);
+      showToast(reason, 'info');
+    },
+    onError: (message) => showToast(message, 'error'),
+  });
+
+  const isWatchPartyLocked = Boolean(
+    watchPartyCode && watchPartyRoom?.hostOnlyControl && watchPartyRoom.hostProfileId !== profileId
+  );
+
+  useEffect(() => {
+    if (watchPartyCode) {
+      setWatchPartyOpen(true);
+    }
+  }, [watchPartyCode]);
+
+  useEffect(() => {
+    if (!watchPartyCode || !watchPartyConnected) return;
+    const timer = window.setInterval(() => {
+      if (videoRef.current) sendWatchPartyHeartbeat(videoRef.current.currentTime);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [sendWatchPartyHeartbeat, watchPartyCode, watchPartyConnected]);
+
   useEffect(() => {
     savePlayerPrefs(profileId, {
       playbackRate,
       subtitleCode: selectedSubtitleCode,
+      subtitleOffsetSec,
       volume,
       muted,
       captionStyle,
       audioBoost,
       cinemaPreset,
     });
-  }, [audioBoost, captionStyle, cinemaPreset, muted, playbackRate, profileId, selectedSubtitleCode, volume]);
+  }, [
+    audioBoost,
+    captionStyle,
+    cinemaPreset,
+    muted,
+    playbackRate,
+    profileId,
+    selectedSubtitleCode,
+    subtitleOffsetSec,
+    volume,
+  ]);
 
   useEffect(() => {
     const prefs = loadPlayerPrefs(profileId);
     const subChoice = defaultSubtitleCode ?? prefs.subtitleCode;
     setSelectedAudioCode(audioTracks[0]?.code ?? 'en');
     setSelectedSubtitleCode(resolvePreferredSubtitle(subChoice));
+    setSubtitleOffsetSec(prefs.subtitleOffsetSec);
+    setLoopA(null);
+    setLoopB(null);
     setPlaybackRate(prefs.playbackRate);
     setVolume(prefs.volume);
     setMuted(prefs.muted);
@@ -425,12 +538,13 @@ export function VideoPlayerModal({
 
   const activeSubtitleCue = useMemo(() => {
     if (!activeSubtitleTrack || subtitleCues.length === 0) return '';
+    const adjustedTime = Math.max(0, currentTime - subtitleOffsetSec);
     const matching = subtitleCues.filter(
-      (cue) => currentTime >= cue.startSec && currentTime <= cue.endSec
+      (cue) => adjustedTime >= cue.startSec && adjustedTime <= cue.endSec
     );
     if (matching.length === 0) return '';
     return matching.map((c) => c.text).join('\n');
-  }, [activeSubtitleTrack, currentTime, subtitleCues]);
+  }, [activeSubtitleTrack, currentTime, subtitleCues, subtitleOffsetSec]);
 
   const recapEndSec = episode ? (episode.recapEndSec ?? null) : (item.recapEndSec ?? null);
   const introStartSec = episode
@@ -510,6 +624,7 @@ export function VideoPlayerModal({
       if (seekHudTimerRef.current !== null) window.clearTimeout(seekHudTimerRef.current);
       if (pendingTapRef.current?.timer) window.clearTimeout(pendingTapRef.current.timer);
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+      if (remoteSyncTimerRef.current !== null) window.clearTimeout(remoteSyncTimerRef.current);
     };
   }, []);
 
@@ -607,18 +722,18 @@ export function VideoPlayerModal({
     setControlsVisible(true);
     if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     hideTimerRef.current = window.setTimeout(() => {
-      if (videoRef.current && !videoRef.current.paused && !anyMenuOpen && !sleepPausedVisible) {
+      if (videoRef.current && !videoRef.current.paused && !anyMenuOpen && !watchPartyOpen && !sleepPausedVisible) {
         setControlsVisible(false);
       }
     }, 2600);
-  }, [anyMenuOpen, sleepPausedVisible]);
+  }, [anyMenuOpen, sleepPausedVisible, watchPartyOpen]);
 
   useEffect(() => {
-    if (anyMenuOpen || sleepPausedVisible) {
+    if (anyMenuOpen || watchPartyOpen || sleepPausedVisible) {
       setControlsVisible(true);
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
     }
-  }, [anyMenuOpen, sleepPausedVisible]);
+  }, [anyMenuOpen, sleepPausedVisible, watchPartyOpen]);
 
   const togglePlay = useCallback(() => {
     if (anyMenuOpen) {
@@ -630,28 +745,54 @@ export function VideoPlayerModal({
       return;
     }
     if (dailyLimitReached) return;
+    if (isWatchPartyLocked) {
+      showToast('Host-only playback control is enabled for this Watch Party.', 'info');
+      return;
+    }
     const vid = videoRef.current;
     if (!vid) return;
     if (vid.paused) {
       setSleepPausedVisible(false);
       lastProgressTickRef.current = Date.now();
       void vid.play();
+      if (watchPartyCode && !isRemoteSyncRef.current) {
+        sendWatchPartyPlayback({ action: 'play', playing: true, positionSec: vid.currentTime });
+      }
     } else {
       vid.pause();
       void persistProgress(vid.currentTime, true);
+      if (watchPartyCode && !isRemoteSyncRef.current) {
+        sendWatchPartyPlayback({ action: 'pause', playing: false, positionSec: vid.currentTime });
+      }
     }
     scheduleHideControls();
-  }, [anyMenuOpen, dailyLimitReached, persistProgress, scheduleHideControls]);
+  }, [
+    anyMenuOpen,
+    dailyLimitReached,
+    isWatchPartyLocked,
+    persistProgress,
+    scheduleHideControls,
+    sendWatchPartyPlayback,
+    showToast,
+    watchPartyCode,
+  ]);
 
   const seekTo = useCallback(
     (target: number) => {
+      if (isWatchPartyLocked) {
+        showToast('Host-only playback control is enabled for this Watch Party.', 'info');
+        return;
+      }
       const vid = videoRef.current;
       const clamped = Math.max(0, Math.min(vid?.duration || duration, target));
       if (vid) vid.currentTime = clamped;
       setCurrentTime(clamped);
+      if (watchPartyCode && !isRemoteSyncRef.current) {
+        sendWatchPartyPlayback({ action: 'seek', positionSec: clamped });
+      }
       scheduleHideControls();
     },
-    [duration, scheduleHideControls]
+    [duration, isWatchPartyLocked, scheduleHideControls, sendWatchPartyPlayback, showToast, watchPartyCode]
   );
 
   const seekBy = useCallback(
@@ -662,6 +803,71 @@ export function VideoPlayerModal({
     },
     [seekTo]
   );
+
+  const currentMediaKey = `${item.id}:${episode?.id ?? 'main'}`;
+  useEffect(() => {
+    if (!autoSkipIntro || watchPartyCode || !showSkipIntro) return;
+    if (introEndSec <= introStartSec) return;
+    if (autoSkippedIntroKeyRef.current === currentMediaKey) return;
+    autoSkippedIntroKeyRef.current = currentMediaKey;
+    seekTo(introEndSec);
+    showToast('Auto-skipped intro.', 'info');
+  }, [autoSkipIntro, currentMediaKey, introEndSec, introStartSec, seekTo, showSkipIntro, showToast, watchPartyCode]);
+
+  const handleSetLoopA = useCallback(() => {
+    const pos = Number((videoRef.current?.currentTime ?? currentTime).toFixed(2));
+    setLoopA(pos);
+    if (loopB !== null && pos >= loopB - 0.5) {
+      setLoopB(null);
+    }
+    showToast(`Loop point A set at ${Math.floor(pos)}s.`, 'info');
+  }, [currentTime, loopB, showToast]);
+
+  const handleSetLoopB = useCallback(() => {
+    const pos = Number((videoRef.current?.currentTime ?? currentTime).toFixed(2));
+    if (loopA === null) {
+      const a = Math.max(0, Number((pos - 5).toFixed(2)));
+      setLoopA(a);
+      setLoopB(pos);
+      showToast('A-B scene loop active.', 'info');
+      return;
+    }
+    if (pos <= loopA + 0.5) {
+      showToast('Point B must be after Point A.', 'error');
+      return;
+    }
+    setLoopB(pos);
+    showToast('A-B scene loop active.', 'info');
+  }, [currentTime, loopA, showToast]);
+
+  const handleClearLoop = useCallback(() => {
+    setLoopA(null);
+    setLoopB(null);
+    showToast('Scene loop cleared.', 'info');
+  }, [showToast]);
+
+  const handleStartWatchParty = useCallback(async () => {
+    setCreatingWatchParty(true);
+    try {
+      const res = await apiRequest<{ room: WatchPartyRoom }>('/api/watch-party', {
+        method: 'POST',
+        body: {
+          mediaId: item.id,
+          episodeId: episode?.id ?? null,
+          positionSec: videoRef.current?.currentTime ?? currentTime,
+          playing,
+          hostOnlyControl: false,
+        },
+      });
+      onWatchPartyCodeChange?.(res.room.code);
+      setWatchPartyOpen(true);
+      showToast(`Watch Party ${res.room.code} created!`, 'success');
+    } catch (err) {
+      showToast(err instanceof ApiError ? err.message : 'Unable to start Watch Party.', 'error');
+    } finally {
+      setCreatingWatchParty(false);
+    }
+  }, [currentTime, episode?.id, item.id, onWatchPartyCodeChange, playing, showToast]);
 
   const flashSeekHud = useCallback((side: 'left' | 'right', label: string) => {
     setSeekHud({ side, label });
@@ -780,16 +986,23 @@ export function VideoPlayerModal({
 
   const stepPlaybackRate = useCallback(
     (direction: -1 | 1) => {
+      if (isWatchPartyLocked) {
+        showToast('Host-only playback control is enabled for this Watch Party.', 'info');
+        return;
+      }
       setPlaybackRate((prev) => {
         const idx = PLAYBACK_RATES.indexOf(prev);
         const nextIdx = Math.max(0, Math.min(PLAYBACK_RATES.length - 1, (idx === -1 ? 1 : idx) + direction));
         const next = PLAYBACK_RATES[nextIdx];
         if (videoRef.current) videoRef.current.playbackRate = next;
+        if (watchPartyCode && !isRemoteSyncRef.current) {
+          sendWatchPartyPlayback({ action: 'rate', playbackRate: next });
+        }
         return next;
       });
       scheduleHideControls();
     },
-    [scheduleHideControls]
+    [isWatchPartyLocked, scheduleHideControls, sendWatchPartyPlayback, showToast, watchPartyCode]
   );
 
   const toggleFullscreen = useCallback(async () => {
@@ -860,6 +1073,7 @@ export function VideoPlayerModal({
         else if (bookmarksMenuOpen) setBookmarksMenuOpen(false);
         else if (chaptersMenuOpen) setChaptersMenuOpen(false);
         else if (trackMenuOpen) setTrackMenuOpen(false);
+        else if (watchPartyOpen) setWatchPartyOpen(false);
         else handleClose();
       } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         e.preventDefault();
@@ -894,6 +1108,14 @@ export function VideoPlayerModal({
           e.preventDefault();
           handleSkipMarker();
         }
+      } else if (e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        setTrackMenuOpen(false);
+        setChaptersMenuOpen(false);
+        setBookmarksMenuOpen(false);
+        setSleepMenuOpen(false);
+        setShortcutsOpen(false);
+        setWatchPartyOpen((prev) => !prev);
       } else if (e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setTrackMenuOpen(false);
@@ -948,6 +1170,7 @@ export function VideoPlayerModal({
     togglePip,
     togglePlay,
     trackMenuOpen,
+    watchPartyOpen,
   ]);
 
   useEffect(() => {
@@ -1163,11 +1386,21 @@ export function VideoPlayerModal({
                 vid.muted = muted;
                 vid.playbackRate = playbackRate;
                 syncAudioBoost(audioBoost);
+                if (pendingRemoteSyncRef.current) {
+                  applyRemotePlayback(pendingRemoteSyncRef.current);
+                }
               }}
               onLoadedData={() => updateAmbientSample()}
               onSeeked={() => updateAmbientSample()}
               onTimeUpdate={(e) => {
-                setCurrentTime(e.currentTarget.currentTime);
+                const t = e.currentTarget.currentTime;
+                if (loopA !== null && loopB !== null && t >= loopB) {
+                  e.currentTarget.currentTime = loopA;
+                  setCurrentTime(loopA);
+                  updateAmbientSample();
+                  return;
+                }
+                setCurrentTime(t);
                 updateAmbientSample();
               }}
               onPlay={() => {
@@ -1193,7 +1426,7 @@ export function VideoPlayerModal({
                   setSleepPausedVisible(true);
                   return;
                 }
-                if (autoPlayNext && upNextTarget) setUpNextCountdown(10);
+                if (!watchPartyCode && autoPlayNext && upNextTarget) setUpNextCountdown(10);
               }}
               onError={() => setStreamError('Stream license expired or unauthorized for this profile.')}
             >
@@ -1337,6 +1570,52 @@ export function VideoPlayerModal({
           }}
           onClose={handleClose}
         />
+
+        {/* Floating Live Watch Party Reactions */}
+        {floatingReactions.length > 0 && !streamError && (
+          <div className="pointer-events-none absolute left-5 bottom-28 z-25 flex flex-col gap-1.5 items-start">
+            {floatingReactions.map((r) => (
+              <div
+                key={r.id}
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-black/75 border border-white/15 backdrop-blur-md text-xs text-white shadow-xl animate-pulse"
+              >
+                <span className="text-base leading-none">{r.emoji}</span>
+                <span className="font-semibold text-[#E5E7EB]">{r.profileName}</span>
+                {r.message && <span className="text-[#9CA3AF] truncate max-w-[180px]">{r.message}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <WatchPartyDrawer
+          open={watchPartyOpen}
+          roomCode={watchPartyCode}
+          room={watchPartyRoom}
+          connected={watchPartyConnected}
+          reconnecting={watchPartyReconnecting}
+          creating={creatingWatchParty}
+          profileId={profileId}
+          onStartWatchParty={() => void handleStartWatchParty()}
+          onLeaveWatchParty={() => {
+            onWatchPartyCodeChange?.(null);
+            setWatchPartyOpen(false);
+            showToast('Left Watch Party room.', 'info');
+          }}
+          onEndWatchParty={() => {
+            endWatchPartyRoom();
+          }}
+          onRequestSync={() => {
+            requestWatchPartySync();
+            showToast('Resynced to Watch Party room.', 'info');
+          }}
+          onToggleHostLock={(locked) => {
+            sendWatchPartyPlayback({ action: 'lock', hostOnlyControl: locked });
+          }}
+          onSendReaction={(emoji, msg) => {
+            sendWatchPartyReaction(emoji, msg);
+          }}
+          onClose={() => setWatchPartyOpen(false)}
+        />
       </div>
 
       <PlayerControlsBar
@@ -1363,6 +1642,11 @@ export function VideoPlayerModal({
         trackMenuOpen={trackMenuOpen}
         selectedSubtitleCode={selectedSubtitleCode}
         subtitleSummaryLabel={subtitleSummaryLabel}
+        loopA={loopA}
+        loopB={loopB}
+        watchPartyOpen={watchPartyOpen}
+        watchPartyActive={Boolean(watchPartyCode)}
+        watchPartyParticipantCount={watchPartyRoom?.participants.length ?? 0}
         menus={
           <>
             <ChaptersMenu
@@ -1400,6 +1684,7 @@ export function VideoPlayerModal({
               subtitleTracks={subtitleTracks}
               activeAudioCode={activeAudioTrack?.code ?? 'en'}
               selectedSubtitleCode={selectedSubtitleCode}
+              subtitleOffsetSec={subtitleOffsetSec}
               captionStyle={captionStyle}
               audioBoost={audioBoost}
               cinemaPreset={cinemaPreset}
@@ -1427,6 +1712,10 @@ export function VideoPlayerModal({
               }}
               onSelectSubtitle={(code) => {
                 setSelectedSubtitleCode(code);
+                scheduleHideControls();
+              }}
+              onChangeSubtitleOffset={(next) => {
+                setSubtitleOffsetSec(next);
                 scheduleHideControls();
               }}
               onChangeCaptionStyle={(next) => {
@@ -1494,11 +1783,30 @@ export function VideoPlayerModal({
           setTrackMenuOpen((prev) => !prev);
           scheduleHideControls();
         }}
+        onToggleWatchParty={() => {
+          setShortcutsOpen(false);
+          setTrackMenuOpen(false);
+          setChaptersMenuOpen(false);
+          setBookmarksMenuOpen(false);
+          setSleepMenuOpen(false);
+          setWatchPartyOpen((prev) => !prev);
+          scheduleHideControls();
+        }}
+        onSetLoopA={handleSetLoopA}
+        onSetLoopB={handleSetLoopB}
+        onClearLoop={handleClearLoop}
         onCyclePlaybackRate={() => {
+          if (isWatchPartyLocked) {
+            showToast('Host-only playback control is enabled for this Watch Party.', 'info');
+            return;
+          }
           const idx = PLAYBACK_RATES.indexOf(playbackRate);
           const next = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
           setPlaybackRate(next);
           if (videoRef.current) videoRef.current.playbackRate = next;
+          if (watchPartyCode && !isRemoteSyncRef.current) {
+            sendWatchPartyPlayback({ action: 'rate', playbackRate: next });
+          }
         }}
         onTogglePip={() => void togglePip()}
         onToggleFullscreen={() => void toggleFullscreen()}

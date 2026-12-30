@@ -10,6 +10,10 @@ export function setSessionToken(token: string | undefined): void {
   inMemorySessionToken = token ?? '';
 }
 
+export function getSessionToken(): string {
+  return inMemorySessionToken;
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,

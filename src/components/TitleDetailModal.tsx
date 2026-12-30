@@ -9,6 +9,9 @@ import {
   Play,
   Plus,
   Star,
+  Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
@@ -20,6 +23,7 @@ import type {
   MediaEpisodesResponse,
   MediaItem,
   MediaRatingSummary,
+  StreamTicketResponse,
 } from '../types';
 import { ConfirmDialog } from './admin/adminUtils';
 import { TitleCommentsSection } from './title-detail/TitleCommentsSection';
@@ -29,8 +33,10 @@ interface TitleDetailModalProps {
   item: MediaItem;
   catalogItems?: MediaItem[];
   collections?: CollectionItem[];
+  autoPlayTrailers?: boolean;
   onClose: () => void;
   onPlay: (item: MediaItem, episode?: EpisodeItem | null, allEpisodes?: EpisodeItem[]) => void;
+  onStartWatchParty?: (item: MediaItem, episode?: EpisodeItem | null) => void;
   onToggleWatchlist: (item: MediaItem) => void;
   onToggleReminder?: (item: MediaItem) => void;
   onToggleCollectionItem?: (collectionId: string, mediaId: string) => Promise<void>;
@@ -44,8 +50,10 @@ export function TitleDetailModal({
   item,
   catalogItems = [],
   collections = [],
+  autoPlayTrailers = false,
   onClose,
   onPlay,
+  onStartWatchParty,
   onToggleWatchlist,
   onToggleReminder,
   onToggleCollectionItem,
@@ -56,6 +64,8 @@ export function TitleDetailModal({
 }: TitleDetailModalProps) {
   const [collectionMenuOpen, setCollectionMenuOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [trailerUrl, setTrailerUrl] = useState('');
+  const [trailerMutedPreview, setTrailerMutedPreview] = useState(true);
   const [comments, setComments] = useState<MediaCommentItem[]>([]);
   const [rating, setRating] = useState<MediaRatingSummary>({
     averageRating: item.averageRating ?? null,
@@ -126,7 +136,22 @@ export function TitleDetailModal({
     setHoverStar(null);
     setConfirmDeleteComment(null);
     setCollectionMenuOpen(false);
-  }, [loadCommentsAndRating, loadEpisodes]);
+    setTrailerUrl('');
+    setTrailerMutedPreview(true);
+    if (!autoPlayTrailers || item.isUpcoming) return;
+    let active = true;
+    void apiRequest<StreamTicketResponse>(`/api/stream/${encodeURIComponent(item.id)}/ticket`, {
+      method: 'POST',
+      body: {},
+    })
+      .then((res) => {
+        if (active) setTrailerUrl(res.streamUrl);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [autoPlayTrailers, item.id, item.isUpcoming, loadCommentsAndRating, loadEpisodes]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -246,22 +271,49 @@ export function TitleDetailModal({
       >
         {/* 16:9 Preview Header */}
         <div className="relative aspect-video w-full bg-[#08090B]">
-          <img
-            src={item.backdropUrl}
-            alt={item.title}
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
-          />
+          {trailerUrl && trailerMutedPreview && !item.isUpcoming ? (
+            <video
+              src={trailerUrl}
+              poster={item.backdropUrl}
+              autoPlay
+              muted
+              loop
+              playsInline
+              controlsList="nodownload"
+              onContextMenu={(e) => e.preventDefault()}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <img
+              src={item.backdropUrl}
+              alt={item.title}
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-cover"
+            />
+          )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#12141A] via-[#12141A]/35 to-black/30" />
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close details"
-            className="absolute top-4 right-4 p-2 rounded-full bg-black/70 hover:bg-black text-white border border-white/20 transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="absolute top-4 right-4 flex items-center gap-2">
+            {trailerUrl && !item.isUpcoming && (
+              <button
+                type="button"
+                onClick={() => setTrailerMutedPreview((p) => !p)}
+                aria-label={trailerMutedPreview ? 'Stop muted trailer preview' : 'Play muted trailer preview'}
+                className="px-2.5 py-1.5 rounded-full bg-black/70 hover:bg-black text-white border border-white/20 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+              >
+                {trailerMutedPreview ? <Volume2 className="w-3.5 h-3.5 text-[#E50914]" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span>{trailerMutedPreview ? 'Preview On' : 'Preview Off'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close details"
+              className="p-2 rounded-full bg-black/70 hover:bg-black text-white border border-white/20 transition-colors"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
 
           <div className="absolute bottom-6 left-6 right-6">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#D1D5DB] mb-2">
@@ -451,6 +503,20 @@ export function TitleDetailModal({
                   </>
                 )}
               </button>
+
+              {!item.isUpcoming && onStartWatchParty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onStartWatchParty(item, item.mediaType === 'show' ? nextEpisode : null);
+                  }}
+                  className="px-4 py-2.5 bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <Users className="w-4 h-4 text-[#E50914]" />
+                  Watch Party
+                </button>
+              )}
 
               {onReportIssue && (
                 <button

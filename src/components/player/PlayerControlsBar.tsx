@@ -8,11 +8,14 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Repeat,
   RotateCcw,
   RotateCw,
   Subtitles,
+  Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type { ChapterMarker, MediaBookmarkItem } from '../../types';
 import { findActiveChapter, formatTime, type AudioBoostLevel, type SleepTimerMode } from './playerTypes';
@@ -41,6 +44,11 @@ interface PlayerControlsBarProps {
   trackMenuOpen: boolean;
   selectedSubtitleCode: string;
   subtitleSummaryLabel: string;
+  loopA: number | null;
+  loopB: number | null;
+  watchPartyOpen: boolean;
+  watchPartyActive: boolean;
+  watchPartyParticipantCount: number;
   menus: ReactNode;
   onTogglePlay: () => void;
   onSeekTo: (time: number) => void;
@@ -51,6 +59,10 @@ interface PlayerControlsBarProps {
   onToggleBookmarksMenu: () => void;
   onToggleSleepMenu: () => void;
   onToggleTrackMenu: () => void;
+  onToggleWatchParty: () => void;
+  onSetLoopA: () => void;
+  onSetLoopB: () => void;
+  onClearLoop: () => void;
   onCyclePlaybackRate: () => void;
   onTogglePip: () => void;
   onToggleFullscreen: () => void;
@@ -80,6 +92,11 @@ export function PlayerControlsBar({
   trackMenuOpen,
   selectedSubtitleCode,
   subtitleSummaryLabel,
+  loopA,
+  loopB,
+  watchPartyOpen,
+  watchPartyActive,
+  watchPartyParticipantCount,
   menus,
   onTogglePlay,
   onSeekTo,
@@ -90,6 +107,10 @@ export function PlayerControlsBar({
   onToggleBookmarksMenu,
   onToggleSleepMenu,
   onToggleTrackMenu,
+  onToggleWatchParty,
+  onSetLoopA,
+  onSetLoopB,
+  onClearLoop,
   onCyclePlaybackRate,
   onTogglePip,
   onToggleFullscreen,
@@ -102,6 +123,8 @@ export function PlayerControlsBar({
 
   const safeDuration = Math.max(duration || 24, 1);
   const progressPct = Math.min(100, (currentTime / safeDuration) * 100);
+  const loopAPct = loopA !== null ? Math.min(100, Math.max(0, (loopA / safeDuration) * 100)) : null;
+  const loopBPct = loopB !== null ? Math.min(100, Math.max(0, (loopB / safeDuration) * 100)) : null;
   const hoverPct = hoverSec !== null ? Math.min(92, Math.max(8, (hoverSec / safeDuration) * 100)) : 0;
   const hoverChapter = hoverSec !== null ? findActiveChapter(chapters, hoverSec) : null;
 
@@ -215,6 +238,20 @@ export function PlayerControlsBar({
               background: `linear-gradient(to right, #E50914 ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
             }}
           />
+          {loopAPct !== null && loopBPct !== null && loopBPct > loopAPct && (
+            <span
+              aria-hidden="true"
+              style={{ left: `${loopAPct}%`, width: `${loopBPct - loopAPct}%` }}
+              className="pointer-events-none absolute z-15 h-2 bg-amber-400/45 border-x-2 border-amber-300 rounded-sm"
+            />
+          )}
+          {loopAPct !== null && loopBPct === null && (
+            <span
+              aria-hidden="true"
+              style={{ left: `${loopAPct}%` }}
+              className="pointer-events-none absolute z-20 w-1 h-3.5 bg-amber-400 rounded-full -translate-x-1/2 shadow"
+            />
+          )}
           {chapters
             .filter((ch) => ch.startSec > 0 && ch.startSec < safeDuration)
             .map((ch) => {
@@ -321,6 +358,84 @@ export function PlayerControlsBar({
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* A-B Scene Loop Controls */}
+          <div className="hidden md:inline-flex items-center rounded-lg overflow-hidden border border-white/10 bg-white/5">
+            {loopA === null ? (
+              <button
+                type="button"
+                onClick={onSetLoopA}
+                title="Mark scene loop start (A)"
+                className="px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] hover:text-white hover:bg-white/10 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+                <span>Set A</span>
+              </button>
+            ) : loopB === null ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onSetLoopB}
+                  title="Mark scene loop end (B)"
+                  className="px-2.5 py-1.5 text-xs font-medium bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Repeat className="w-3.5 h-3.5" />
+                  <span className="font-mono-code tabular-nums">A {formatTime(loopA)} · Set B</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearLoop}
+                  aria-label="Clear loop A point"
+                  className="px-1.5 py-1.5 text-amber-200 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onClearLoop}
+                  title="Clear A-B scene loop"
+                  className="px-2.5 py-1.5 text-xs font-medium bg-[#E50914] text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Repeat className="w-3.5 h-3.5" />
+                  <span className="font-mono-code tabular-nums">
+                    {formatTime(loopA)}–{formatTime(loopB)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClearLoop}
+                  aria-label="Clear A-B loop"
+                  className="px-1.5 py-1.5 bg-[#E50914]/90 text-white hover:bg-[#C80812] transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onToggleWatchParty}
+            aria-label="Watch Party"
+            aria-expanded={watchPartyOpen}
+            title="Watch Party (W)"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              watchPartyOpen || watchPartyActive
+                ? 'bg-[#E50914] text-white'
+                : 'bg-white/10 hover:bg-white/20 text-white'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span className="hidden lg:inline">Watch Party</span>
+            {watchPartyActive && (
+              <span className="font-mono-code tabular-nums text-[11px] bg-black/30 px-1.5 py-0.5 rounded">
+                {watchPartyParticipantCount}
+              </span>
+            )}
+          </button>
+
           {chapters.length > 0 && (
             <button
               type="button"

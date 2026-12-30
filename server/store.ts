@@ -38,6 +38,8 @@ export interface ProfileRecord {
   kidsExitPinHash?: string | null;
   failedKidsExitPinAttempts?: number;
   kidsExitPinLockedUntil?: number;
+  autoSkipIntro?: boolean;
+  autoPlayTrailers?: boolean;
   createdAt: number;
 }
 
@@ -291,6 +293,32 @@ export interface SubtitleTrackRecord {
   updatedAt: number;
 }
 
+export interface WatchPartyReactionRecord {
+  id: string;
+  profileId: string;
+  profileName: string;
+  avatarKey: AvatarKey;
+  emoji: string;
+  message?: string;
+  createdAt: number;
+}
+
+export interface WatchPartyRoomRecord {
+  code: string;
+  accountId: string;
+  hostProfileId: string;
+  hostProfileName: string;
+  mediaId: string;
+  episodeId: string | null;
+  playing: boolean;
+  positionSec: number;
+  playbackRate: number;
+  hostOnlyControl: boolean;
+  reactions: WatchPartyReactionRecord[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StoreSchema {
   accounts: AccountRecord[];
   profiles: ProfileRecord[];
@@ -314,6 +342,7 @@ export interface StoreSchema {
   userIssues: UserIssueRecord[];
   comments: MediaCommentRecord[];
   ratings: MediaRatingRecord[];
+  watchParties: WatchPartyRoomRecord[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
@@ -342,6 +371,7 @@ const EMPTY_STORE: StoreSchema = {
   userIssues: [],
   comments: [],
   ratings: [],
+  watchParties: [],
 };
 
 function ensureDataDir(): void {
@@ -385,6 +415,7 @@ export function loadStore(): StoreSchema {
       userIssues: Array.isArray(parsed.userIssues) ? parsed.userIssues : [],
       comments: Array.isArray(parsed.comments) ? parsed.comments : [],
       ratings: Array.isArray(parsed.ratings) ? parsed.ratings : [],
+      watchParties: Array.isArray(parsed.watchParties) ? parsed.watchParties : [],
     };
   } catch {
     return structuredClone(EMPTY_STORE);

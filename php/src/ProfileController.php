@@ -23,6 +23,8 @@ final class ProfileController
         $row['kids_exit_pin_required'] = (int)($row['kids_exit_pin_required'] ?? 0) === 1;
         $row['has_kids_exit_pin'] = (int)($row['has_kids_exit_pin'] ?? 0) === 1;
         $row['has_pin'] = (int)($row['has_pin'] ?? 0) === 1;
+        $row['auto_skip_intro'] = (int)($row['auto_skip_intro'] ?? 0) === 1;
+        $row['auto_play_trailers'] = (int)($row['auto_play_trailers'] ?? 0) === 1;
         unset($row['blocked_genres_json'], $row['blocked_media_ids_json']);
         return $row;
     }
@@ -32,7 +34,8 @@ final class ProfileController
         $pdo = Database::connection();
         $stmt = $pdo->prepare(
             'SELECT id, user_id, name, avatar_key, is_kids, max_rating, (pin_hash IS NOT NULL) AS has_pin,
-                    is_primary, default_subtitle_code, blocked_genres_json, blocked_media_ids_json,
+                    is_primary, default_subtitle_code, auto_skip_intro, auto_play_trailers,
+                    blocked_genres_json, blocked_media_ids_json,
                     daily_limit_minutes, daily_watch_seconds, daily_watch_date,
                     kids_exit_pin_required, (kids_exit_pin_hash IS NOT NULL) AS has_kids_exit_pin
              FROM user_profiles
@@ -49,7 +52,8 @@ final class ProfileController
         $pdo = Database::connection();
         $stmt = $pdo->prepare(
             'SELECT id, user_id, name, avatar_key, is_kids, max_rating, (pin_hash IS NOT NULL) AS has_pin,
-                    is_primary, default_subtitle_code, blocked_genres_json, blocked_media_ids_json,
+                    is_primary, default_subtitle_code, auto_skip_intro, auto_play_trailers,
+                    blocked_genres_json, blocked_media_ids_json,
                     daily_limit_minutes, daily_watch_seconds, daily_watch_date,
                     kids_exit_pin_required, (kids_exit_pin_hash IS NOT NULL) AS has_kids_exit_pin
              FROM user_profiles
@@ -236,7 +240,9 @@ final class ProfileController
         string $avatarKey,
         ?string $displayName = null,
         ?string $defaultSubtitleCode = null,
-        bool $updateSubtitlePref = false
+        bool $updateSubtitlePref = false,
+        ?bool $autoSkipIntro = null,
+        ?bool $autoPlayTrailers = null
     ): array {
         $cleanName = trim(strip_tags($name));
         if (mb_strlen($cleanName) < 1 || mb_strlen($cleanName) > 24) {
@@ -252,6 +258,14 @@ final class ProfileController
             return ['ok' => false, 'status' => 404, 'error' => 'Profile not found.'];
         }
 
+        $sets = ['name = :name', 'avatar_key = :avatar'];
+        $params = [
+            ':name' => $cleanName,
+            ':avatar' => $avatarKey,
+            ':pid' => $profileId,
+            ':uid' => $userId,
+        ];
+
         if ($updateSubtitlePref) {
             $subVal = null;
             if ($defaultSubtitleCode !== null && trim($defaultSubtitleCode) !== '') {
@@ -264,25 +278,22 @@ final class ProfileController
                     return ['ok' => false, 'status' => 400, 'error' => 'Invalid subtitle language code.'];
                 }
             }
-            $pdo->prepare(
-                'UPDATE user_profiles SET name = :name, avatar_key = :avatar, default_subtitle_code = :sub WHERE id = :pid AND user_id = :uid'
-            )->execute([
-                ':name' => $cleanName,
-                ':avatar' => $avatarKey,
-                ':sub' => $subVal,
-                ':pid' => $profileId,
-                ':uid' => $userId,
-            ]);
-        } else {
-            $pdo->prepare(
-                'UPDATE user_profiles SET name = :name, avatar_key = :avatar WHERE id = :pid AND user_id = :uid'
-            )->execute([
-                ':name' => $cleanName,
-                ':avatar' => $avatarKey,
-                ':pid' => $profileId,
-                ':uid' => $userId,
-            ]);
+            $sets[] = 'default_subtitle_code = :sub';
+            $params[':sub'] = $subVal;
         }
+
+        if ($autoSkipIntro !== null) {
+            $sets[] = 'auto_skip_intro = :asi';
+            $params[':asi'] = $autoSkipIntro ? 1 : 0;
+        }
+        if ($autoPlayTrailers !== null) {
+            $sets[] = 'auto_play_trailers = :apt';
+            $params[':apt'] = $autoPlayTrailers ? 1 : 0;
+        }
+
+        $pdo->prepare(
+            'UPDATE user_profiles SET ' . implode(', ', $sets) . ' WHERE id = :pid AND user_id = :uid'
+        )->execute($params);
 
         if ($displayName !== null && (int)$profile['is_primary'] === 1) {
             $cleanHousehold = trim(strip_tags($displayName));

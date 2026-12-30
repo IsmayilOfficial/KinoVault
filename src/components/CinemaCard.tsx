@@ -18,6 +18,9 @@ interface CinemaCardProps {
   maxRating?: MaturityRating;
   variant?: 'row' | 'browse';
   isKeyboardSelected?: boolean;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (item: MediaItem) => void;
 }
 
 const STATUS_BADGE_MAP: Record<ReleaseStatus, { label: string; dotClass: string }> = {
@@ -37,6 +40,9 @@ export function CinemaCard({
   maxRating,
   variant = 'row',
   isKeyboardSelected = false,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
 }: CinemaCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const [localFavorite, setLocalFavorite] = useState(Boolean(item.isFavorite));
@@ -92,16 +98,31 @@ export function CinemaCard({
       {/* 16:9 Thumbnail Frame */}
       <div
         className={`kv-card-frame relative aspect-video w-full rounded-xl overflow-hidden bg-[#12141A] transition-transform duration-150 ${
-          isKeyboardSelected
-            ? 'border-2 border-[#E50914] ring-2 ring-white ring-offset-2 ring-offset-[#08090B] scale-[1.02] shadow-2xl shadow-black/75'
-            : 'border border-white/10 group-hover:scale-[1.02]'
+          selected
+            ? 'border-2 border-[#E50914] ring-2 ring-[#E50914]/60 scale-[1.01] shadow-2xl shadow-black/75'
+            : isKeyboardSelected
+              ? 'border-2 border-[#E50914] ring-2 ring-white ring-offset-2 ring-offset-[#08090B] scale-[1.02] shadow-2xl shadow-black/75'
+              : 'border border-white/10 group-hover:scale-[1.02]'
         }`}
       >
         <button
           type="button"
-          onClick={() => (isUpcoming ? onMoreInfo(item) : onPlay(item))}
+          onClick={() => {
+            if (selectable && onToggleSelect) {
+              onToggleSelect(item);
+              return;
+            }
+            if (isUpcoming) onMoreInfo(item);
+            else onPlay(item);
+          }}
           className="block w-full h-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-          aria-label={isUpcoming ? `View upcoming details for ${item.title}` : `Play ${item.title}`}
+          aria-label={
+            selectable
+              ? `${selected ? 'Deselect' : 'Select'} ${item.title}`
+              : isUpcoming
+                ? `View upcoming details for ${item.title}`
+                : `Play ${item.title}`
+          }
         >
           {!imgFailed ? (
             <img
@@ -128,7 +149,18 @@ export function CinemaCard({
             }`}
           />
 
-          {isUpcoming ? (
+          {selectable ? (
+            <span
+              aria-hidden="true"
+              className={`absolute top-2.5 left-3 z-20 w-6 h-6 rounded-md border flex items-center justify-center transition-colors shadow ${
+                selected
+                  ? 'bg-[#E50914] border-[#E50914] text-white'
+                  : 'bg-black/70 border-white/40 text-transparent'
+              }`}
+            >
+              <Check className="w-4 h-4 stroke-[2.75]" />
+            </span>
+          ) : isUpcoming ? (
             <span className="absolute top-2.5 left-3 font-mono-code text-[11px] font-medium text-white bg-black/75 border border-white/15 px-2 py-0.5 rounded inline-flex items-center gap-1.5">
               <CalendarClock className="w-3 h-3 text-[#E50914]" />
               {item.releaseDateLabel ? `Coming ${item.releaseDateLabel}` : 'Coming Soon'}
@@ -139,8 +171,8 @@ export function CinemaCard({
             </span>
           ) : null}
 
-          {/* Centered Play Affordance on Browse Cards (and on hover / keyboard selection) */}
-          {isBrowse && (
+          {/* Centered Play Affordance on Browse Cards (hidden when selecting batch items) */}
+          {isBrowse && !selectable && (
             <span
               aria-hidden="true"
               className={`absolute inset-0 flex items-center justify-center pointer-events-none transition-opacity duration-150 ${

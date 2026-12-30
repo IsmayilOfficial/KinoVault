@@ -247,6 +247,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $flashError = $res['error'] ?? 'Unable to switch out of Kids profile.';
     } elseif ($action === 'update_profile' && $userId && $profileId) {
         $hasSubPref = array_key_exists('default_subtitle_code', $_POST);
+        $autoSkipIntro = array_key_exists('auto_skip_intro', $_POST) ? !empty($_POST['auto_skip_intro']) : null;
+        $autoPlayTrailers = array_key_exists('auto_play_trailers', $_POST) ? !empty($_POST['auto_play_trailers']) : null;
         $res = ProfileController::updateBasicInfo(
             $userId,
             $profileId,
@@ -254,9 +256,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             (string)($_POST['avatar_key'] ?? 'crimson'),
             $_POST['display_name'] ?? null,
             $hasSubPref ? (string)$_POST['default_subtitle_code'] : null,
-            $hasSubPref
+            $hasSubPref,
+            $autoSkipIntro,
+            $autoPlayTrailers
         );
-        $flashSuccess = $res['ok'] ? 'Profile updated.' : '';
+        $flashSuccess = $res['ok'] ? 'Profile preferences updated.' : '';
         $flashError = $res['error'] ?? '';
     } elseif ($action === 'update_parental_controls' && $userId && $profileId) {
         $active = ProfileController::getActiveProfile($userId, $profileId);
@@ -741,6 +745,123 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to delete subtitle track.';
+    } elseif ($action === 'batch_watchlist' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaIds = is_array($_POST['media_ids'] ?? null) ? $_POST['media_ids'] : [];
+        $batchAct = (string)($_POST['batch_action'] ?? 'add');
+        $res = CatalogController::batchWatchlist($active, $mediaIds, $batchAct);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            $flashSuccess = 'Updated My List for selected titles (' . (int)$res['count'] . ' changed).';
+        } else {
+            $flashError = $res['error'] ?? 'Batch watchlist update failed.';
+        }
+    } elseif ($action === 'batch_collection' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $mediaIds = is_array($_POST['media_ids'] ?? null) ? $_POST['media_ids'] : [];
+        $colId = trim((string)($_POST['collection_id'] ?? ''));
+        $res = CatalogController::batchCollectionItems($userId, $active, $colId, $mediaIds, (string)($_POST['batch_action'] ?? 'add'));
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            $flashSuccess = 'Added selected titles to collection.';
+        } else {
+            $flashError = $res['error'] ?? 'Batch collection update failed.';
+        }
+    } elseif ($action === 'watch_party_create' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::createWatchParty(
+            $userId,
+            $active,
+            trim((string)($_POST['media_id'] ?? '')),
+            isset($_POST['episode_id']) && trim((string)$_POST['episode_id']) !== '' ? trim((string)$_POST['episode_id']) : null,
+            (float)($_POST['position_sec'] ?? 0),
+            !empty($_POST['host_only_control'])
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=watch&id=' . urlencode((string)$res['room']['media_id']) . '&party=' . urlencode((string)$res['room']['code']));
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to create Watch Party.';
+    } elseif ($action === 'watch_party_sync' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::syncWatchPartyRoom($userId, $active, trim((string)($_POST['code'] ?? '')), $_POST);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'watch_party_react' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::sendWatchPartyReaction(
+            $userId,
+            $active,
+            trim((string)($_POST['code'] ?? '')),
+            (string)($_POST['emoji'] ?? '🍿'),
+            (string)($_POST['message'] ?? '')
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'watch_party_end' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::endWatchPartyRoom($userId, $active, trim((string)($_POST['code'] ?? '')));
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        if ($res['ok']) {
+            header('Location: /?action=home#watch-party');
+            exit;
+        }
+        $flashError = $res['error'] ?? 'Unable to end Watch Party.';
     }
 }
 
@@ -798,9 +919,32 @@ $popular = ($activeProfile && !$isBrowseMode)
 $trending = ($activeProfile && !$isBrowseMode)
     ? CatalogController::getTrending($activeProfile, $profileId)
     : [];
+$recentlyAdded = ($activeProfile && !$isBrowseMode)
+    ? CatalogController::getRecentlyAdded($activeProfile, $profileId)
+    : [];
+$spotlight4k = ($activeProfile && !$isBrowseMode)
+    ? CatalogController::get4kHdrSpotlight($activeProfile, $profileId)
+    : [];
 $upcoming = ($activeProfile && !$isBrowseMode)
     ? CatalogController::getUpcoming($activeProfile, $profileId)
     : [];
+$watchParties = ($userId && $activeProfile)
+    ? CatalogController::listWatchParties($userId, $activeProfile)
+    : [];
+$partyCodeParam = preg_replace('/[^A-Z0-9]/', '', strtoupper(trim((string)($_GET['party'] ?? '')))) ?: '';
+$activeWatchParty = null;
+if ($userId && $activeProfile && $partyCodeParam !== '') {
+    $wpLookup = CatalogController::getWatchPartyRoom($userId, $activeProfile, $partyCodeParam);
+    if ($wpLookup['ok']) {
+        $activeWatchParty = $wpLookup['room'];
+        if ($action === 'home') {
+            $action = 'watch';
+            $_GET['id'] = $activeWatchParty['media_id'];
+        }
+    } else {
+        $flashError = $wpLookup['error'] ?? 'Watch Party room unavailable.';
+    }
+}
 
 $detailItem = null;
 if ($activeProfile && $action === 'detail' && !empty($_GET['id'])) {
@@ -1045,6 +1189,30 @@ if ($action === 'collections' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJ
     exit;
 }
 
+if ($action === 'watch_parties' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    echo json_encode(['rooms' => CatalogController::listWatchParties($userId, $activeProfile)]);
+    exit;
+}
+
+if ($action === 'watch_party' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    $res = CatalogController::getWatchPartyRoom($userId, $activeProfile, (string)($_GET['code'] ?? ''));
+    http_response_code((int)$res['status']);
+    echo json_encode($res);
+    exit;
+}
+
 if ($action === 'notifications' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
     header('Content-Type: application/json; charset=utf-8');
     if (!$userId || !$activeProfile) {
@@ -1212,6 +1380,11 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
         <?php endif; ?>
         <div class="card-overlay-top">
           <div style="display:flex;gap:6px;align-items:center;">
+            <?php if ($browseCard): ?>
+              <label style="display:inline-flex;align-items:center;gap:4px;background:rgba(11,13,18,0.82);padding:3px 6px;border-radius:6px;font-size:11px;color:#F5F5F7;cursor:pointer;" title="Select for batch action">
+                <input type="checkbox" class="kv-batch-check" value="<?= Security::e((string)$item['id']) ?>" style="margin:0;" />
+              </label>
+            <?php endif; ?>
             <?php if ($isUpcoming): ?>
               <span class="badge-upcoming">Coming <?= Security::e($releaseLabel) ?></span>
             <?php elseif (!empty($item['trending_rank'])): ?>
@@ -1527,6 +1700,7 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
               <?php endif; ?>
             </a>
           <?php endif; ?>
+          <a href="#watch-party" class="btn btn-secondary">Watch Party (<?= count($watchParties) ?>)</a>
           <a href="#movie-night" class="btn btn-secondary">Movie Night</a>
           <a href="#profile-stats" class="btn btn-secondary">
             <?= Security::e((string)$activeProfile['name']) ?> &middot; Max <?= Security::e((string)$activeProfile['max_rating']) ?>
@@ -1623,6 +1797,7 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
   <?php if ($watchItem && $streamTicket): ?>
     <div class="player-wrap">
       <video
+        id="kv-php-video"
         controls
         autoplay
         playsinline
@@ -1643,37 +1818,196 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
       </video>
       <div class="watermark"><?= Security::e((string)$streamTicket['watermark']) ?></div>
       <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:#12141A;border-top:1px solid rgba(255,255,255,0.1);">
-        <div style="font-size:13px;color:#D1D5DB;">
+        <div style="font-size:13px;color:#D1D5DB;display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
           <strong><?= Security::e((string)$watchItem['title']) ?></strong>
           &middot; <?= Security::e((string)$watchItem['quality']) ?>
+          <span style="display:inline-flex;gap:6px;align-items:center;border-left:1px solid rgba(255,255,255,0.15);padding-left:10px;">
+            <button type="button" id="kv-ab-a" class="btn btn-secondary" style="padding:4px 8px;font-size:11px;">Set A</button>
+            <button type="button" id="kv-ab-b" class="btn btn-secondary" style="padding:4px 8px;font-size:11px;">Set B</button>
+            <button type="button" id="kv-ab-clear" class="btn btn-secondary" style="padding:4px 8px;font-size:11px;" hidden>Clear A-B</button>
+            <span id="kv-ab-label" style="font-size:11px;color:#9CA3AF;"></span>
+          </span>
+          <span style="display:inline-flex;gap:4px;align-items:center;border-left:1px solid rgba(255,255,255,0.15);padding-left:10px;">
+            <span style="font-size:11px;color:#9CA3AF;">Sub Delay:</span>
+            <button type="button" id="kv-sub-minus" class="btn btn-secondary" style="padding:3px 7px;font-size:11px;">-0.5s</button>
+            <span id="kv-sub-offset" style="font-size:11px;color:#F5F5F7;min-width:38px;text-align:center;">0.0s</span>
+            <button type="button" id="kv-sub-plus" class="btn btn-secondary" style="padding:3px 7px;font-size:11px;">+0.5s</button>
+          </span>
         </div>
-        <form method="get" action="/" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0;">
-          <input type="hidden" name="action" value="watch" />
-          <input type="hidden" name="id" value="<?= Security::e((string)$watchItem['id']) ?>" />
-          <label style="font-size:12px;color:#9CA3AF;">
-            Audio
-            <select name="audio" style="margin-left:4px;">
-              <?php foreach ($watchTracks['audio_tracks'] as $track): ?>
-                <option value="<?= Security::e((string)$track['code']) ?>" <?= $selectedAudio === (string)$track['code'] ? 'selected' : '' ?>>
-                  <?= Security::e((string)$track['label']) ?><?= !empty($track['channel_format']) ? ' (' . Security::e((string)$track['channel_format']) . ')' : '' ?>
-                </option>
-              <?php endforeach; ?>
-            </select>
-          </label>
-          <label style="font-size:12px;color:#9CA3AF;">
-            Subtitles
-            <select name="sub" style="margin-left:4px;">
-              <option value="off" <?= $selectedSubtitle === 'off' ? 'selected' : '' ?>>Off</option>
-              <?php foreach ($watchTracks['subtitle_tracks'] as $track): ?>
-                <option value="<?= Security::e((string)$track['code']) ?>" <?= $selectedSubtitle === (string)$track['code'] ? 'selected' : '' ?>>
-                  <?= Security::e((string)$track['label']) ?>
-                </option>
-              <?php endforeach; ?>
-            </select>
-          </label>
-          <button type="submit" class="btn btn-secondary">Apply Tracks</button>
-        </form>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <form method="get" action="/" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0;">
+            <input type="hidden" name="action" value="watch" />
+            <input type="hidden" name="id" value="<?= Security::e((string)$watchItem['id']) ?>" />
+            <?php if ($activeWatchParty): ?>
+              <input type="hidden" name="party" value="<?= Security::e((string)$activeWatchParty['code']) ?>" />
+            <?php endif; ?>
+            <label style="font-size:12px;color:#9CA3AF;">
+              Audio
+              <select name="audio" style="margin-left:4px;">
+                <?php foreach ($watchTracks['audio_tracks'] as $track): ?>
+                  <option value="<?= Security::e((string)$track['code']) ?>" <?= $selectedAudio === (string)$track['code'] ? 'selected' : '' ?>>
+                    <?= Security::e((string)$track['label']) ?><?= !empty($track['channel_format']) ? ' (' . Security::e((string)$track['channel_format']) . ')' : '' ?>
+                  </option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+            <label style="font-size:12px;color:#9CA3AF;">
+              Subtitles
+              <select name="sub" style="margin-left:4px;">
+                <option value="off" <?= $selectedSubtitle === 'off' ? 'selected' : '' ?>>Off</option>
+                <?php foreach ($watchTracks['subtitle_tracks'] as $track): ?>
+                  <option value="<?= Security::e((string)$track['code']) ?>" <?= $selectedSubtitle === (string)$track['code'] ? 'selected' : '' ?>>
+                    <?= Security::e((string)$track['label']) ?>
+                  </option>
+                <?php endforeach; ?>
+              </select>
+            </label>
+            <button type="submit" class="btn btn-secondary">Apply Tracks</button>
+          </form>
+          <?php if (!$activeWatchParty): ?>
+            <form method="post" action="/?action=watch_party_create" style="margin:0;">
+              <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+              <input type="hidden" name="media_id" value="<?= Security::e((string)$watchItem['id']) ?>" />
+              <button type="submit" class="btn">Start Watch Party</button>
+            </form>
+          <?php endif; ?>
+        </div>
       </div>
+
+      <?php if ($activeWatchParty): ?>
+        <div style="padding:12px 16px;background:#0F1117;border-top:1px solid rgba(255,255,255,0.1);display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+          <div style="font-size:13px;color:#F5F5F7;">
+            <strong>Watch Party Room: <?= Security::e((string)$activeWatchParty['code']) ?></strong>
+            &middot; Host: <?= Security::e((string)$activeWatchParty['host_profile_name']) ?>
+            &middot; Share: <code>/?action=watch&amp;id=<?= Security::e((string)$activeWatchParty['media_id']) ?>&amp;party=<?= Security::e((string)$activeWatchParty['code']) ?></code>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <?php foreach (['🍿', '🔥', '❤️', '😂', '😮', '👏'] as $emo): ?>
+              <button type="button" class="btn btn-secondary kv-wp-react-btn" data-emoji="<?= Security::e($emo) ?>" style="padding:4px 8px;font-size:14px;"><?= Security::e($emo) ?></button>
+            <?php endforeach; ?>
+            <?php if ($activeWatchParty['host_profile_id'] === (string)$activeProfile['id'] || $isPrimaryAdminProfile): ?>
+              <form method="post" action="/?action=watch_party_end" style="margin:0;">
+                <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+                <input type="hidden" name="code" value="<?= Security::e((string)$activeWatchParty['code']) ?>" />
+                <button type="submit" class="btn btn-danger" style="padding:5px 10px;font-size:12px;">End Party</button>
+              </form>
+            <?php endif; ?>
+          </div>
+          <div id="kv-wp-feed" style="width:100%;display:flex;flex-wrap:wrap;gap:8px;font-size:12px;color:#D1D5DB;">
+            <?php foreach (array_slice($activeWatchParty['reactions'] ?? [], -6) as $rx): ?>
+              <span class="section-pill"><?= Security::e((string)$rx['emoji']) ?> <?= Security::e((string)$rx['profile_name']) ?><?= !empty($rx['message']) ? ': ' . Security::e((string)$rx['message']) : '' ?></span>
+            <?php endforeach; ?>
+          </div>
+        </div>
+      <?php endif; ?>
+
+      <script>
+        (() => {
+          const vid = document.getElementById('kv-php-video');
+          if (!vid) return;
+          const btnA = document.getElementById('kv-ab-a');
+          const btnB = document.getElementById('kv-ab-b');
+          const btnClr = document.getElementById('kv-ab-clear');
+          const lblAb = document.getElementById('kv-ab-label');
+          let loopA = null, loopB = null;
+          function renderAb() {
+            btnClr.hidden = loopA === null && loopB === null;
+            lblAb.textContent = loopA !== null ? ('A: ' + loopA.toFixed(1) + 's' + (loopB !== null ? ' → B: ' + loopB.toFixed(1) + 's' : '')) : '';
+          }
+          btnA?.addEventListener('click', () => { loopA = vid.currentTime; if (loopB !== null && loopB <= loopA) loopB = null; renderAb(); });
+          btnB?.addEventListener('click', () => { if (loopA === null) loopA = 0; loopB = Math.max(loopA + 1, vid.currentTime); renderAb(); });
+          btnClr?.addEventListener('click', () => { loopA = null; loopB = null; renderAb(); });
+
+          const introStart = <?= isset($watchItem['intro_start_sec']) && $watchItem['intro_start_sec'] !== null ? (int)$watchItem['intro_start_sec'] : 'null' ?>;
+          const introEnd = <?= isset($watchItem['intro_end_sec']) && $watchItem['intro_end_sec'] !== null ? (int)$watchItem['intro_end_sec'] : 'null' ?>;
+          const autoSkip = <?= !empty($activeProfile['auto_skip_intro']) ? 'true' : 'false' ?>;
+          let autoSkipped = false;
+
+          vid.addEventListener('timeupdate', () => {
+            if (loopA !== null && loopB !== null && vid.currentTime >= loopB) {
+              vid.currentTime = loopA;
+            }
+            if (autoSkip && !autoSkipped && introStart !== null && introEnd !== null && vid.currentTime >= introStart && vid.currentTime < introEnd - 0.5) {
+              autoSkipped = true;
+              vid.currentTime = introEnd;
+            }
+          });
+
+          let subOffset = 0;
+          const subLabel = document.getElementById('kv-sub-offset');
+          function shiftSubCues(delta) {
+            const next = Math.max(-5, Math.min(5, Math.round((subOffset + delta) * 2) / 2));
+            const diff = next - subOffset;
+            if (diff === 0) return;
+            subOffset = next;
+            if (subLabel) subLabel.textContent = (subOffset > 0 ? '+' : '') + subOffset.toFixed(1) + 's';
+            for (const track of Array.from(vid.textTracks || [])) {
+              for (const cue of Array.from(track.cues || [])) {
+                cue.startTime = Math.max(0, cue.startTime - diff);
+                cue.endTime = Math.max(cue.startTime + 0.2, cue.endTime - diff);
+              }
+            }
+          }
+          document.getElementById('kv-sub-minus')?.addEventListener('click', () => shiftSubCues(-0.5));
+          document.getElementById('kv-sub-plus')?.addEventListener('click', () => shiftSubCues(0.5));
+
+          const partyCode = <?= $activeWatchParty ? json_encode((string)$activeWatchParty['code']) : 'null' ?>;
+          if (partyCode) {
+            const csrf = <?= json_encode($csrf) ?>;
+            let remoteApplying = false;
+            async function postSync(extra) {
+              if (remoteApplying) return;
+              const body = new URLSearchParams({
+                csrf_token: csrf,
+                code: partyCode,
+                playing: vid.paused ? '0' : '1',
+                position_sec: String(vid.currentTime.toFixed(2)),
+                playback_rate: String(vid.playbackRate),
+                ...extra
+              });
+              await fetch('/?action=watch_party_sync', {
+                method: 'POST',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                credentials: 'same-origin',
+                body: body.toString()
+              }).catch(() => {});
+            }
+            vid.addEventListener('play', () => postSync({ playing: '1' }));
+            vid.addEventListener('pause', () => postSync({ playing: '0' }));
+            vid.addEventListener('seeked', () => postSync({}));
+            document.querySelectorAll('.kv-wp-react-btn').forEach((btn) => {
+              btn.addEventListener('click', async () => {
+                const emoji = btn.getAttribute('data-emoji') || '🍿';
+                await fetch('/?action=watch_party_react', {
+                  method: 'POST',
+                  headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+                  credentials: 'same-origin',
+                  body: new URLSearchParams({ csrf_token: csrf, code: partyCode, emoji }).toString()
+                }).catch(() => {});
+              });
+            });
+            setInterval(async () => {
+              try {
+                const r = await fetch('/?action=watch_party&code=' + encodeURIComponent(partyCode), {
+                  headers: { Accept: 'application/json' },
+                  credentials: 'same-origin'
+                });
+                const d = await r.json();
+                if (d && d.ok && d.room) {
+                  remoteApplying = true;
+                  if (Math.abs(vid.currentTime - Number(d.room.position_sec || 0)) > 1.8) {
+                    vid.currentTime = Number(d.room.position_sec || 0);
+                  }
+                  if (d.room.playing && vid.paused) void vid.play().catch(() => {});
+                  if (!d.room.playing && !vid.paused) vid.pause();
+                  setTimeout(() => { remoteApplying = false; }, 200);
+                }
+              } catch {}
+            }, 2500);
+          }
+        })();
+      </script>
+
       <?php if (!empty($watchItem['explanation']) || !empty($watchItem['synopsis'])): ?>
         <div class="explanation-box">
           <?php if (!empty($watchItem['explanation'])): ?>
@@ -1764,11 +2098,80 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
         <span id="kv-kbd-status" style="font-family:ui-monospace,monospace;font-size:11px;color:#E5E7EB;"></span>
       </div>
 
+      <div id="kv-batch-bar" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;background:#12141A;border:1px solid rgba(255,255,255,0.12);border-radius:10px;padding:10px 14px;margin-bottom:14px;">
+        <span style="font-size:12px;color:#D1D5DB;">
+          Batch Select: <strong id="kv-batch-count">0</strong> selected
+        </span>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <button type="button" id="kv-batch-select-all" class="btn btn-secondary">Select Visible</button>
+          <button type="button" id="kv-batch-clear" class="btn btn-secondary">Clear</button>
+          <form method="post" action="/?action=batch_watchlist" id="kv-batch-wl-form" style="display:inline-flex;gap:6px;margin:0;">
+            <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+            <input type="hidden" name="batch_action" value="add" />
+            <div class="kv-batch-inputs"></div>
+            <button type="submit" class="btn">+ Add Selected to My List</button>
+          </form>
+          <form method="post" action="/?action=batch_watchlist" id="kv-batch-wl-rem-form" style="display:inline-flex;gap:6px;margin:0;">
+            <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+            <input type="hidden" name="batch_action" value="remove" />
+            <div class="kv-batch-inputs"></div>
+            <button type="submit" class="btn btn-secondary">Remove from My List</button>
+          </form>
+          <?php $phpCollections = CatalogController::listCollections($userId, $activeProfile); ?>
+          <?php if (!empty($phpCollections)): ?>
+            <form method="post" action="/?action=batch_collection" id="kv-batch-col-form" style="display:inline-flex;gap:6px;margin:0;align-items:center;">
+              <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+              <input type="hidden" name="batch_action" value="add" />
+              <div class="kv-batch-inputs"></div>
+              <select name="collection_id" style="padding:6px 8px;font-size:12px;">
+                <?php foreach ($phpCollections as $colOpt): ?>
+                  <?php if (!empty($colOpt['can_edit'])): ?>
+                    <option value="<?= Security::e((string)$colOpt['id']) ?>"><?= Security::e((string)$colOpt['title']) ?></option>
+                  <?php endif; ?>
+                <?php endforeach; ?>
+              </select>
+              <button type="submit" class="btn btn-secondary">Add to Collection</button>
+            </form>
+          <?php endif; ?>
+        </div>
+      </div>
+
       <div class="grid-browse" data-csrf="<?= $csrf ?>">
         <?php foreach ($catalog as $item): ?>
           <?php $renderCard($item, $activeProfile, $csrf, true); ?>
         <?php endforeach; ?>
       </div>
+      <script>
+        (() => {
+          const checks = () => Array.from(document.querySelectorAll('.kv-batch-check'));
+          const countEl = document.getElementById('kv-batch-count');
+          function syncBatchForms() {
+            const ids = checks().filter((c) => c.checked).map((c) => c.value);
+            if (countEl) countEl.textContent = String(ids.length);
+            document.querySelectorAll('.kv-batch-inputs').forEach((box) => {
+              box.innerHTML = '';
+              ids.forEach((id) => {
+                const inp = document.createElement('input');
+                inp.type = 'hidden';
+                inp.name = 'media_ids[]';
+                inp.value = id;
+                box.appendChild(inp);
+              });
+            });
+          }
+          document.addEventListener('change', (e) => {
+            if (e.target && e.target.classList && e.target.classList.contains('kv-batch-check')) syncBatchForms();
+          });
+          document.getElementById('kv-batch-select-all')?.addEventListener('click', () => {
+            checks().forEach((c) => { c.checked = true; });
+            syncBatchForms();
+          });
+          document.getElementById('kv-batch-clear')?.addEventListener('click', () => {
+            checks().forEach((c) => { c.checked = false; });
+            syncBatchForms();
+          });
+        })();
+      </script>
 
       <?php if ((int)$browseResult['total_count'] > 0): ?>
         <?php $totalPages = max(1, (int)ceil((int)$browseResult['total_count'] / max(1, (int)$browseResult['page_size']))); ?>
@@ -1804,6 +2207,30 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
         <h2 class="section-title">Trending in Your Household</h2>
         <div class="grid">
           <?php foreach ($trending as $item): ?>
+            <?php $renderCard($item, $activeProfile, $csrf); ?>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+
+      <?php if (!empty($recentlyAdded)): ?>
+        <h2 class="section-title">
+          Recently Added
+          <span class="section-pill">New Arrivals</span>
+        </h2>
+        <div class="grid">
+          <?php foreach ($recentlyAdded as $item): ?>
+            <?php $renderCard($item, $activeProfile, $csrf); ?>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+
+      <?php if (!empty($spotlight4k)): ?>
+        <h2 class="section-title">
+          4K HDR Spotlight
+          <span class="section-pill">Ultra HD</span>
+        </h2>
+        <div class="grid">
+          <?php foreach ($spotlight4k as $item): ?>
             <?php $renderCard($item, $activeProfile, $csrf); ?>
           <?php endforeach; ?>
         </div>
@@ -2480,10 +2907,72 @@ $renderCard = static function (array $item, array $profile, string $csrfToken, b
         <?php endif; ?>
       </div>
       <?php if (!empty($pStats['top_genres'])): ?>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:16px;">
           <span style="font-size:12px;color:#9CA3AF;">Top Genres:</span>
           <?php foreach ($pStats['top_genres'] as $tg): ?>
             <span class="section-pill" style="color:#F5F5F7;"><?= Security::e((string)$tg['genre']) ?> &middot; <?= (int)$tg['count'] ?></span>
+          <?php endforeach; ?>
+        </div>
+      <?php endif; ?>
+
+      <form method="post" action="/?action=update_profile" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding-top:12px;border-top:1px solid rgba(255,255,255,0.1);">
+        <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+        <input type="hidden" name="name" value="<?= Security::e((string)$activeProfile['name']) ?>" />
+        <input type="hidden" name="avatar_key" value="<?= Security::e((string)$activeProfile['avatar_key']) ?>" />
+        <input type="hidden" name="auto_skip_intro" value="0" />
+        <input type="hidden" name="auto_play_trailers" value="0" />
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#E5E7EB;">
+          <input type="checkbox" name="auto_skip_intro" value="1" <?= !empty($activeProfile['auto_skip_intro']) ? 'checked' : '' ?> />
+          Auto-Skip Intro during playback
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;color:#E5E7EB;">
+          <input type="checkbox" name="auto_play_trailers" value="1" <?= !empty($activeProfile['auto_play_trailers']) ? 'checked' : '' ?> />
+          Auto-Play Trailers in Hero &amp; Details
+        </label>
+        <button type="submit" class="btn btn-secondary">Save Automation Preferences</button>
+      </form>
+    </section>
+
+    <!-- Household Watch Party Rooms -->
+    <section class="admin-panel" id="watch-party">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+        <h2 class="section-title" style="margin:0;">
+          Household Watch Party Rooms
+          <span class="section-pill"><?= count($watchParties) ?> Active</span>
+        </h2>
+        <form method="get" action="/" style="display:flex;gap:8px;align-items:center;margin:0;">
+          <input type="hidden" name="action" value="home" />
+          <input type="text" name="party" maxlength="8" placeholder="Enter 6-char room code" style="width:180px;text-transform:uppercase;" required />
+          <button type="submit" class="btn">Join Room</button>
+        </form>
+      </div>
+      <form method="post" action="/?action=watch_party_create" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px;">
+        <input type="hidden" name="csrf_token" value="<?= $csrf ?>" />
+        <select name="media_id" required style="min-width:220px;">
+          <?php foreach ($catalog as $wpOpt): ?>
+            <option value="<?= Security::e((string)$wpOpt['id']) ?>"><?= Security::e((string)$wpOpt['title']) ?></option>
+          <?php endforeach; ?>
+        </select>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#D1D5DB;">
+          <input type="checkbox" name="host_only_control" value="1" />
+          Host-only playback control
+        </label>
+        <button type="submit" class="btn">Host New Watch Party</button>
+      </form>
+      <?php if (empty($watchParties)): ?>
+        <p style="font-size:13px;color:#9CA3AF;margin:0;">No active household Watch Parties yet. Host one above to share a 6-character code.</p>
+      <?php else: ?>
+        <div class="grid">
+          <?php foreach ($watchParties as $wpRoom): ?>
+            <article class="card">
+              <div class="card-body">
+                <h3><?= Security::e((string)$wpRoom['media_title']) ?></h3>
+                <p class="card-meta">Code: <strong><?= Security::e((string)$wpRoom['code']) ?></strong> &middot; Host: <?= Security::e((string)$wpRoom['host_profile_name']) ?></p>
+                <div class="card-actions">
+                  <a class="btn" href="/?action=watch&amp;id=<?= urlencode((string)$wpRoom['media_id']) ?>&amp;party=<?= urlencode((string)$wpRoom['code']) ?>">Join Synced Stream</a>
+                </div>
+              </div>
+            </article>
           <?php endforeach; ?>
         </div>
       <?php endif; ?>

@@ -82,6 +82,10 @@ export function ProfileHistoryView({
   const [defaultSubtitleCode, setDefaultSubtitleCode] = useState<string>(
     activeProfile.defaultSubtitleCode ?? ''
   );
+  const [autoSkipIntro, setAutoSkipIntro] = useState<boolean>(Boolean(activeProfile.autoSkipIntro));
+  const [autoPlayTrailers, setAutoPlayTrailers] = useState<boolean>(
+    Boolean(activeProfile.autoPlayTrailers)
+  );
   const [displayName, setDisplayName] = useState(account.displayName);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
@@ -104,6 +108,8 @@ export function ProfileHistoryView({
     setName(activeProfile.name);
     setAvatarKey(activeProfile.avatarKey);
     setDefaultSubtitleCode(activeProfile.defaultSubtitleCode ?? '');
+    setAutoSkipIntro(Boolean(activeProfile.autoSkipIntro));
+    setAutoPlayTrailers(Boolean(activeProfile.autoPlayTrailers));
     setDisplayName(account.displayName);
   }, [account.displayName, activeProfile]);
 
@@ -163,6 +169,8 @@ export function ProfileHistoryView({
             name,
             avatarKey,
             defaultSubtitleCode: defaultSubtitleCode === '' ? null : defaultSubtitleCode,
+            autoSkipIntro,
+            autoPlayTrailers,
             ...(activeProfile.isPrimary ? { displayName } : {}),
           },
         }
@@ -517,6 +525,40 @@ export function ProfileHistoryView({
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div className="rounded-xl bg-[#08090B] border border-white/10 p-3.5 space-y-3">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                Playback Automation
+              </div>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSkipIntro}
+                  onChange={(e) => setAutoSkipIntro(e.target.checked)}
+                  className="mt-0.5 accent-[#E50914] rounded"
+                />
+                <span>
+                  <span className="block text-xs font-medium text-white">Auto-skip intros</span>
+                  <span className="block text-[11px] text-[#9CA3AF]">
+                    Jump automatically past opening credits during solo playback
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoPlayTrailers}
+                  onChange={(e) => setAutoPlayTrailers(e.target.checked)}
+                  className="mt-0.5 accent-[#E50914] rounded"
+                />
+                <span>
+                  <span className="block text-xs font-medium text-white">Auto-play muted trailers</span>
+                  <span className="block text-[11px] text-[#9CA3AF]">
+                    Play silent preview clips on featured Hero banners and Detail views
+                  </span>
+                </span>
+              </label>
             </div>
 
             <button

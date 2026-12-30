@@ -63,6 +63,8 @@ interface HomeViewProps {
   pinnedCollections: CollectionItem[];
   popularItems: MediaItem[];
   trendingItems: MediaItem[];
+  recentlyAddedItems: MediaItem[];
+  spotlight4kItems: MediaItem[];
   myListItems: MediaItem[];
   moviesRow: MediaItem[];
   showsRow: MediaItem[];
@@ -89,6 +91,8 @@ export function HomeView({
   pinnedCollections,
   popularItems,
   trendingItems,
+  recentlyAddedItems,
+  spotlight4kItems,
   myListItems,
   moviesRow,
   showsRow,
@@ -108,6 +112,7 @@ export function HomeView({
       {heroItems.length > 0 && (
         <HeroBanner
           items={heroItems}
+          autoPlayTrailers={Boolean(activeProfile.autoPlayTrailers)}
           onPlay={onPlay}
           onMoreInfo={onMoreInfo}
           onToggleWatchlist={onToggleWatchlist}
@@ -239,6 +244,32 @@ export function HomeView({
           onToggleFavorite={onToggleFavorite}
           maxRating={activeProfile.maxRating}
         />
+
+        {recentlyAddedItems.length > 0 && (
+          <CinemaRow
+            title="Recently Added"
+            subtitle="Newest arrivals and freshly uploaded releases in your vault"
+            items={recentlyAddedItems}
+            onPlay={onPlay}
+            onMoreInfo={onMoreInfo}
+            onToggleWatchlist={onToggleWatchlist}
+            onToggleFavorite={onToggleFavorite}
+            maxRating={activeProfile.maxRating}
+          />
+        )}
+
+        {spotlight4kItems.length > 0 && (
+          <CinemaRow
+            title="4K HDR Spotlight"
+            subtitle="Reference-grade UHD, HDR10, and cinema audio showcases"
+            items={spotlight4kItems}
+            onPlay={onPlay}
+            onMoreInfo={onMoreInfo}
+            onToggleWatchlist={onToggleWatchlist}
+            onToggleFavorite={onToggleFavorite}
+            maxRating={activeProfile.maxRating}
+          />
+        )}
 
         <CinemaRow
           title="My List"
