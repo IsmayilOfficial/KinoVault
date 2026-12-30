@@ -1850,4 +1850,305 @@ final class CatalogController
             'body' => implode("\r\n", $lines),
         ];
     }
+
+    public static function listCollections(string $userId, array $profile): array
+    {
+        $pdo = Database::connection();
+        $profileId = (string)$profile['id'];
+        $maxRating = (string)$profile['max_rating'];
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        $allowedRatings = self::allowedRatings($maxRating);
+        $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
+
+        $stmt = $pdo->prepare(
+            'SELECT id, user_id, created_by_profile_id, created_by_name, title, description,
+                    is_shared, pin_to_home, created_at, updated_at
+             FROM collections
+             WHERE user_id = ? AND (is_shared = 1 OR created_by_profile_id = ?)
+             ORDER BY pin_to_home DESC, updated_at DESC'
+        );
+        $stmt->execute([$userId, $profileId]);
+        $rows = $stmt->fetchAll() ?: [];
+
+        $collections = [];
+        $itemStmt = $pdo->prepare(
+            "SELECT m.id, m.media_type, m.seasons_label, m.title, m.tagline, m.synopsis,
+                    m.director, m.release_year, m.country, m.duration_label, m.duration_seconds,
+                    m.maturity_rating, m.quality, m.audio_format, m.backdrop_url, m.is_featured,
+                    m.is_upcoming, m.release_date_label, m.release_status, m.popularity_score, m.view_count
+             FROM collection_items ci
+             INNER JOIN media_items m ON m.id = ci.media_id
+             WHERE ci.collection_id = ? AND m.maturity_rating IN ({$ratingPlaceholders})
+             ORDER BY ci.sort_order ASC, ci.added_at ASC"
+        );
+
+        foreach ($rows as $row) {
+            $itemStmt->execute(array_merge([(string)$row['id']], $allowedRatings));
+            $items = $itemStmt->fetchAll() ?: [];
+            $collections[] = [
+                'id' => (string)$row['id'],
+                'title' => (string)$row['title'],
+                'description' => (string)$row['description'],
+                'created_by_profile_id' => (string)$row['created_by_profile_id'],
+                'created_by_name' => (string)$row['created_by_name'],
+                'is_shared' => (int)$row['is_shared'] === 1,
+                'pin_to_home' => (int)$row['pin_to_home'] === 1,
+                'can_edit' => ((string)$row['created_by_profile_id'] === $profileId) || $isAdmin,
+                'media_ids' => array_map(static fn(array $m): string => (string)$m['id'], $items),
+                'items' => $items,
+                'created_at' => (string)$row['created_at'],
+                'updated_at' => (string)$row['updated_at'],
+            ];
+        }
+
+        return $collections;
+    }
+
+    public static function createCollection(string $userId, array $profile, array $input): array
+    {
+        $title = mb_substr(trim(strip_tags((string)($input['title'] ?? ''))), 0, 48);
+        $description = mb_substr(trim(strip_tags((string)($input['description'] ?? ''))), 0, 180);
+        if (mb_strlen($title) < 2) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Collection title must be at least 2 characters.'];
+        }
+        $isShared = !empty($input['is_shared']) ? 1 : 0;
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        $pinToHome = (!empty($input['pin_to_home']) && ($isShared === 1 || $isAdmin)) ? 1 : 0;
+
+        $pdo = Database::connection();
+        $collectionId = bin2hex(random_bytes(16));
+        $pdo->beginTransaction();
+        try {
+            $pdo->prepare(
+                'INSERT INTO collections
+                 (id, user_id, created_by_profile_id, created_by_name, title, description, is_shared, pin_to_home)
+                 VALUES (:id, :uid, :pid, :pname, :title, :desc, :shared, :pin)'
+            )->execute([
+                ':id' => $collectionId,
+                ':uid' => $userId,
+                ':pid' => (string)$profile['id'],
+                ':pname' => mb_substr((string)$profile['name'], 0, 32),
+                ':title' => $title,
+                ':desc' => $description,
+                ':shared' => $isShared,
+                ':pin' => $pinToHome,
+            ]);
+
+            $rawIds = is_array($input['media_ids'] ?? null) ? $input['media_ids'] : [];
+            $insertItem = $pdo->prepare(
+                'INSERT IGNORE INTO collection_items (collection_id, media_id, sort_order) VALUES (:cid, :mid, :ord)'
+            );
+            $ord = 0;
+            foreach ($rawIds as $rawId) {
+                if (!is_string($rawId) || $ord >= 50) {
+                    continue;
+                }
+                $media = self::findById(trim($rawId));
+                if ($media && Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+                    $insertItem->execute([':cid' => $collectionId, ':mid' => (string)$media['id'], ':ord' => $ord]);
+                    $ord++;
+                }
+            }
+            $pdo->commit();
+            return ['ok' => true, 'status' => 201, 'collection_id' => $collectionId];
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            return ['ok' => false, 'status' => 500, 'error' => 'Failed to create collection.'];
+        }
+    }
+
+    public static function updateCollection(string $userId, array $profile, string $collectionId, array $input): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT * FROM collections WHERE id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute([$collectionId, $userId]);
+        $existing = $stmt->fetch();
+        if (!$existing) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Collection not found.'];
+        }
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        if ((string)$existing['created_by_profile_id'] !== (string)$profile['id'] && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Only the collection creator or primary admin can edit it.'];
+        }
+
+        $nextTitle = array_key_exists('title', $input)
+            ? mb_substr(trim(strip_tags((string)$input['title'])), 0, 48)
+            : (string)$existing['title'];
+        if (mb_strlen($nextTitle) < 2) {
+            return ['ok' => false, 'status' => 400, 'error' => 'Collection title must be at least 2 characters.'];
+        }
+        $nextDesc = array_key_exists('description', $input)
+            ? mb_substr(trim(strip_tags((string)$input['description'])), 0, 180)
+            : (string)$existing['description'];
+        $nextShared = array_key_exists('is_shared', $input) ? (!empty($input['is_shared']) ? 1 : 0) : (int)$existing['is_shared'];
+        $nextPin = array_key_exists('pin_to_home', $input) ? (!empty($input['pin_to_home']) ? 1 : 0) : (int)$existing['pin_to_home'];
+
+        $pdo->prepare(
+            'UPDATE collections
+             SET title = :title, description = :desc, is_shared = :shared, pin_to_home = :pin
+             WHERE id = :id AND user_id = :uid'
+        )->execute([
+            ':title' => $nextTitle,
+            ':desc' => $nextDesc,
+            ':shared' => $nextShared,
+            ':pin' => $nextPin,
+            ':id' => $collectionId,
+            ':uid' => $userId,
+        ]);
+
+        return ['ok' => true, 'status' => 200, 'collection_id' => $collectionId];
+    }
+
+    public static function toggleCollectionItem(string $userId, array $profile, string $collectionId, string $mediaId): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT * FROM collections WHERE id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute([$collectionId, $userId]);
+        $col = $stmt->fetch();
+        if (!$col) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Collection not found.'];
+        }
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        if ((string)$col['created_by_profile_id'] !== (string)$profile['id'] && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Only the collection creator or primary admin can modify items.'];
+        }
+        $media = self::findById($mediaId);
+        if (!$media) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Title not found.'];
+        }
+        if (!Security::isRatingAllowed((string)$media['maturity_rating'], (string)$profile['max_rating'])) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Title restricted for this profile.'];
+        }
+
+        $exists = $pdo->prepare('SELECT 1 FROM collection_items WHERE collection_id = ? AND media_id = ? LIMIT 1');
+        $exists->execute([$collectionId, $mediaId]);
+        if ($exists->fetchColumn()) {
+            $pdo->prepare('DELETE FROM collection_items WHERE collection_id = ? AND media_id = ?')
+                ->execute([$collectionId, $mediaId]);
+            $added = false;
+        } else {
+            $countStmt = $pdo->prepare('SELECT COUNT(*) FROM collection_items WHERE collection_id = ?');
+            $countStmt->execute([$collectionId]);
+            $count = (int)$countStmt->fetchColumn();
+            if ($count >= 50) {
+                return ['ok' => false, 'status' => 400, 'error' => 'Collection item limit (50) reached.'];
+            }
+            $pdo->prepare('INSERT INTO collection_items (collection_id, media_id, sort_order) VALUES (?, ?, ?)')
+                ->execute([$collectionId, $mediaId, $count]);
+            $added = true;
+        }
+        $pdo->prepare('UPDATE collections SET updated_at = CURRENT_TIMESTAMP WHERE id = ?')->execute([$collectionId]);
+
+        return ['ok' => true, 'status' => 200, 'added' => $added];
+    }
+
+    public static function deleteCollection(string $userId, array $profile, string $collectionId): array
+    {
+        $pdo = Database::connection();
+        $stmt = $pdo->prepare('SELECT id, created_by_profile_id FROM collections WHERE id = ? AND user_id = ? LIMIT 1');
+        $stmt->execute([$collectionId, $userId]);
+        $col = $stmt->fetch();
+        if (!$col) {
+            return ['ok' => false, 'status' => 404, 'error' => 'Collection not found.'];
+        }
+        $isAdmin = (int)($profile['is_primary'] ?? 0) === 1 && (int)($profile['is_kids'] ?? 0) === 0;
+        if ((string)$col['created_by_profile_id'] !== (string)$profile['id'] && !$isAdmin) {
+            return ['ok' => false, 'status' => 403, 'error' => 'Only the collection creator or primary admin can delete it.'];
+        }
+        $pdo->prepare('DELETE FROM collections WHERE id = ? AND user_id = ?')->execute([$collectionId, $userId]);
+        return ['ok' => true, 'status' => 200];
+    }
+
+    public static function listNotifications(string $userId, array $profile): array
+    {
+        $pdo = Database::connection();
+        $profileId = (string)$profile['id'];
+        $maxRating = (string)$profile['max_rating'];
+        $allowedRatings = self::allowedRatings($maxRating);
+        $ratingPlaceholders = implode(',', array_fill(0, count($allowedRatings), '?'));
+
+        $readStmt = $pdo->prepare('SELECT notifications_read_at FROM user_profiles WHERE id = ? AND user_id = ? LIMIT 1');
+        $readStmt->execute([$profileId, $userId]);
+        $lastReadAt = (string)($readStmt->fetchColumn() ?: '1970-01-01 00:00:00');
+        $lastReadTs = strtotime($lastReadAt) ?: 0;
+
+        $notifications = [];
+
+        $issueStmt = $pdo->prepare(
+            "SELECT id, media_id, subject, status, admin_reply, resolved_by_name, updated_at, created_at
+             FROM user_issues
+             WHERE user_id = ? AND profile_id = ? AND (COALESCE(TRIM(admin_reply), '') <> '' OR status <> 'open')
+             ORDER BY updated_at DESC
+             LIMIT 20"
+        );
+        $issueStmt->execute([$userId, $profileId]);
+        foreach ($issueStmt->fetchAll() ?: [] as $issue) {
+            $tsStr = (string)($issue['updated_at'] ?: $issue['created_at']);
+            $ts = strtotime($tsStr) ?: 0;
+            $statusLabel = match ((string)$issue['status']) {
+                'resolved' => 'Resolved',
+                'in_progress' => 'In Progress',
+                default => 'Updated',
+            };
+            $reply = trim((string)($issue['admin_reply'] ?? ''));
+            $notifications[] = [
+                'id' => 'issue-' . (string)$issue['id'] . '-' . $ts,
+                'type' => 'issue_reply',
+                'title' => "{$statusLabel}: " . (string)$issue['subject'],
+                'message' => $reply !== ''
+                    ? ((string)($issue['resolved_by_name'] ?: 'Admin')) . ": \"{$reply}\""
+                    : "Ticket status changed to {$statusLabel}.",
+                'media_id' => $issue['media_id'] !== null ? (string)$issue['media_id'] : null,
+                'issue_status' => (string)$issue['status'],
+                'created_at' => $tsStr,
+                'unread' => $ts > $lastReadTs,
+            ];
+        }
+
+        $remStmt = $pdo->prepare(
+            "SELECT r.media_id, r.created_at, m.title, m.is_upcoming, m.release_date_label, m.maturity_rating
+             FROM release_reminders r
+             INNER JOIN media_items m ON m.id = r.media_id
+             WHERE r.profile_id = ? AND m.maturity_rating IN ({$ratingPlaceholders})
+             ORDER BY r.created_at DESC
+             LIMIT 20"
+        );
+        $remStmt->execute(array_merge([$profileId], $allowedRatings));
+        $remRows = $remStmt->fetchAll() ?: [];
+        foreach ($remRows as $rem) {
+            $tsStr = (string)$rem['created_at'];
+            $ts = strtotime($tsStr) ?: 0;
+            $notifications[] = [
+                'id' => 'rem-' . (string)$rem['media_id'],
+                'type' => 'reminder',
+                'title' => 'Reminder: ' . (string)$rem['title'],
+                'message' => !empty($rem['is_upcoming'])
+                    ? 'Premieres ' . ((string)($rem['release_date_label'] ?: 'Soon')) . ' · ' . (string)$rem['maturity_rating']
+                    : 'Now available to watch in KinoVault!',
+                'media_id' => (string)$rem['media_id'],
+                'created_at' => $tsStr,
+                'unread' => $ts > $lastReadTs,
+            ];
+        }
+
+        usort($notifications, static fn(array $a, array $b): int => (strtotime($b['created_at']) ?: 0) <=> (strtotime($a['created_at']) ?: 0));
+        $unreadCount = count(array_filter($notifications, static fn(array $n): bool => !empty($n['unread'])));
+
+        return [
+            'notifications' => array_slice($notifications, 0, 30),
+            'unread_count' => $unreadCount,
+            'reminders_count' => count($remRows),
+            'last_read_at' => $lastReadAt,
+        ];
+    }
+
+    public static function markNotificationsRead(string $userId, array $profile): array
+    {
+        $pdo = Database::connection();
+        $pdo->prepare('UPDATE user_profiles SET notifications_read_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?')
+            ->execute([(string)$profile['id'], $userId]);
+        return ['ok' => true, 'status' => 200];
+    }
 }

@@ -395,3 +395,40 @@ export interface RecommendationsResponse {
   reason: string;
   items: MediaItem[];
 }
+
+export interface CollectionItem {
+  id: string;
+  title: string;
+  description: string;
+  createdByProfileId: string;
+  createdByName: string;
+  isShared: boolean;
+  pinToHome: boolean;
+  canEdit: boolean;
+  mediaIds: string[];
+  items: MediaItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CollectionsResponse {
+  collections: CollectionItem[];
+}
+
+export interface NotificationItem {
+  id: string;
+  type: 'issue_reply' | 'reminder';
+  title: string;
+  message: string;
+  mediaId: string | null;
+  issueStatus?: IssueStatus;
+  createdAt: number;
+  unread: boolean;
+}
+
+export interface NotificationsResponse {
+  notifications: NotificationItem[];
+  unreadCount: number;
+  remindersCount: number;
+  lastReadAt: number;
+}

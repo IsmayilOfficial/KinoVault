@@ -66,6 +66,20 @@ export interface ReminderRecord {
   createdAt: number;
 }
 
+export interface CollectionRecord {
+  id: string;
+  accountId: string;
+  createdByProfileId: string;
+  createdByName: string;
+  title: string;
+  description: string;
+  isShared: boolean;
+  pinToHome: boolean;
+  mediaIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface FavoriteRecord {
   profileId: string;
   mediaId: string;
@@ -230,6 +244,8 @@ export interface StoreSchema {
   passwordResets: PasswordResetRecord[];
   watchlist: WatchlistRecord[];
   reminders: ReminderRecord[];
+  collections: CollectionRecord[];
+  notificationReads: Record<string, number>;
   favorites: FavoriteRecord[];
   progress: ProgressRecord[];
   watchHistory: WatchHistoryRecord[];
@@ -252,6 +268,8 @@ const EMPTY_STORE: StoreSchema = {
   passwordResets: [],
   watchlist: [],
   reminders: [],
+  collections: [],
+  notificationReads: {},
   favorites: [],
   progress: [],
   watchHistory: [],
@@ -286,6 +304,11 @@ export function loadStore(): StoreSchema {
       passwordResets: Array.isArray(parsed.passwordResets) ? parsed.passwordResets : [],
       watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
       reminders: Array.isArray(parsed.reminders) ? parsed.reminders : [],
+      collections: Array.isArray(parsed.collections) ? parsed.collections : [],
+      notificationReads:
+        parsed.notificationReads && typeof parsed.notificationReads === 'object'
+          ? parsed.notificationReads
+          : {},
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
       progress: Array.isArray(parsed.progress) ? parsed.progress : [],
       watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory : [],
@@ -666,6 +689,35 @@ export function ensureDemoHousehold(store: StoreSchema): AccountRecord {
       body: 'The brass submarine and lighthouse finale were amazing!',
       flaggedByProfileIds: [],
       createdAt: now - 3800_000,
+    }
+  );
+
+  store.collections.push(
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      createdByProfileId: primaryProfileId,
+      createdByName: 'Alex',
+      title: 'Weekend Sci-Fi Night',
+      description: 'Atmospheric orbital mysteries and deep-space transmissions.',
+      isShared: true,
+      pinToHome: true,
+      mediaIds: ['meridian-nine', 'kepler-signal', 'svalbard-echoes'],
+      createdAt: now - 7200_000,
+      updatedAt: now - 3600_000,
+    },
+    {
+      id: crypto.randomUUID(),
+      accountId,
+      createdByProfileId: kidsProfileId,
+      createdByName: 'Kids',
+      title: 'Family Adventure Picks',
+      description: 'Cozy animated voyages and discoveries for everyone.',
+      isShared: true,
+      pinToHome: false,
+      mediaIds: ['clockwork-harbor'],
+      createdAt: now - 5400_000,
+      updatedAt: now - 5400_000,
     }
   );
 

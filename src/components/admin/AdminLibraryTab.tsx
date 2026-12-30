@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -17,24 +17,21 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { ApiError, apiRequest } from '../../lib/api';
 import type {
   AdminMediaItemSummary,
   AdminMediaOverviewResponse,
-  EpisodeItem,
   MaturityRating,
-  MediaEpisodesResponse,
   MediaItem,
   MediaType,
   ReleaseStatus,
 } from '../../types';
 import {
   AUDIO_LANGUAGE_PRESETS,
-  ConfirmDialog,
   HighlightMatch,
   parseCoverPreviewUrl,
   SUBTITLE_PRESETS,
 } from './adminUtils';
+import { EpisodeManagerModal } from './EpisodeManagerModal';
 
 export interface AdminLibraryTabProps {
   overview: AdminMediaOverviewResponse | null;
@@ -113,20 +110,8 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
   const [coverPreviewStatus, setCoverPreviewStatus] = useState<'idle' | 'loading' | 'loaded' | 'error'>('idle');
   const [coverDimensions, setCoverDimensions] = useState<{ width: number; height: number } | null>(null);
 
-  // Series Episode Manager Drawer State
+  // Series Episode Manager modal target
   const [managingSeries, setManagingSeries] = useState<AdminMediaItemSummary | null>(null);
-  const [seriesEpisodes, setSeriesEpisodes] = useState<EpisodeItem[]>([]);
-  const [loadingEpisodes, setLoadingEpisodes] = useState(false);
-  const [epSeason, setEpSeason] = useState('1');
-  const [epNumber, setEpNumber] = useState('1');
-  const [epTitle, setEpTitle] = useState('');
-  const [epSynopsis, setEpSynopsis] = useState('');
-  const [epDurationLabel, setEpDurationLabel] = useState('48m');
-  const [epDurationSeconds, setEpDurationSeconds] = useState('24');
-  const [epMediaFilename, setEpMediaFilename] = useState('');
-  const [epSaving, setEpSaving] = useState(false);
-  const [confirmDeleteEp, setConfirmDeleteEp] = useState<EpisodeItem | null>(null);
-  const [deletingEp, setDeletingEp] = useState(false);
 
   const parsedCoverPreview = parseCoverPreviewUrl(backdropUrl);
   const validCoverSrc = parsedCoverPreview.status === 'valid' ? parsedCoverPreview.src : null;
@@ -149,73 +134,6 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
     }
     setCoverPreviewStatus('loading');
   }, [validCoverSrc]);
-
-  const loadSeriesEpisodes = useCallback(async (series: AdminMediaItemSummary) => {
-    setLoadingEpisodes(true);
-    try {
-      const res = await apiRequest<MediaEpisodesResponse>(
-        `/api/media/${encodeURIComponent(series.id)}/episodes`
-      );
-      setSeriesEpisodes(res.episodes);
-      const maxEp = res.episodes.reduce(
-        (acc, e) => (e.seasonNumber === (res.seasons[res.seasons.length - 1] ?? 1) ? Math.max(acc, e.episodeNumber) : acc),
-        0
-      );
-      setEpSeason(String(res.seasons[res.seasons.length - 1] ?? 1));
-      setEpNumber(String(maxEp + 1));
-      setEpMediaFilename(series.mediaFilename || overview?.studioVideos[0] || '');
-    } catch {
-      setSeriesEpisodes([]);
-    } finally {
-      setLoadingEpisodes(false);
-    }
-  }, [overview?.studioVideos]);
-
-  async function handleAddEpisode(e: FormEvent) {
-    e.preventDefault();
-    if (!managingSeries) return;
-    setEpSaving(true);
-    try {
-      await apiRequest(`/api/admin/media/${encodeURIComponent(managingSeries.id)}/episodes`, {
-        method: 'POST',
-        body: {
-          seasonNumber: Number(epSeason) || 1,
-          episodeNumber: Number(epNumber) || 1,
-          title: epTitle,
-          synopsis: epSynopsis,
-          durationLabel: epDurationLabel,
-          durationSeconds: Number(epDurationSeconds) || 24,
-          mediaFilename: epMediaFilename || managingSeries.mediaFilename || undefined,
-        },
-      });
-      setEpTitle('');
-      setEpSynopsis('');
-      await loadSeriesEpisodes(managingSeries);
-      props.onEpisodeChanged(`Added episode to "${managingSeries.title}".`);
-    } catch (err) {
-      props.onEpisodeError(err instanceof ApiError ? err.message : 'Unable to add episode.');
-    } finally {
-      setEpSaving(false);
-    }
-  }
-
-  async function handleDeleteEpisode(ep: EpisodeItem) {
-    if (!managingSeries) return;
-    setDeletingEp(true);
-    try {
-      await apiRequest(
-        `/api/admin/media/${encodeURIComponent(managingSeries.id)}/episodes/${encodeURIComponent(ep.id)}`,
-        { method: 'DELETE' }
-      );
-      setConfirmDeleteEp(null);
-      await loadSeriesEpisodes(managingSeries);
-      props.onEpisodeChanged(`Removed S${ep.seasonNumber} E${ep.episodeNumber} "${ep.title}".`);
-    } catch (err) {
-      props.onEpisodeError(err instanceof ApiError ? err.message : 'Unable to delete episode.');
-    } finally {
-      setDeletingEp(false);
-    }
-  }
 
   const customItems = (overview?.items ?? []).filter((item) => item.isCustom);
   const builtInCount = (overview?.items ?? []).filter((item) => !item.isCustom).length;
@@ -980,10 +898,7 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
                       {item.mediaType === 'show' && !item.isUpcoming && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setManagingSeries(item);
-                            void loadSeriesEpisodes(item);
-                          }}
+                          onClick={() => setManagingSeries(item)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/30 text-xs text-sky-200"
                         >
                           <Layers className="w-3 h-3" />
@@ -1037,179 +952,15 @@ export function AdminLibraryTab(props: AdminLibraryTabProps) {
         </div>
       </div>
 
-      {/* Manage Series Episodes Modal */}
       {managingSeries && (
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 px-4 py-8 overflow-y-auto"
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Manage episodes for ${managingSeries.title}`}
-          onClick={() => setManagingSeries(null)}
-        >
-          <div
-            className="w-full max-w-2xl bg-[#12141A] border border-white/15 rounded-2xl p-6 shadow-2xl space-y-5 my-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-white/10 pb-4">
-              <div>
-                <div className="text-[11px] font-semibold uppercase tracking-widest text-[#E50914]">
-                  Episode Manager
-                </div>
-                <h3 className="font-display text-xl font-bold text-white mt-0.5">
-                  {managingSeries.title}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setManagingSeries(null)}
-                aria-label="Close episode manager"
-                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-white hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddEpisode} className="bg-[#0B0D12] border border-white/10 rounded-xl p-4 space-y-3">
-              <div className="text-xs font-semibold text-white">Add Episode</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div>
-                  <label className="block text-[11px] text-[#9CA3AF] mb-1">Season</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    required
-                    value={epSeason}
-                    onChange={(e) => setEpSeason(e.target.value)}
-                    className="w-full bg-[#12141A] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[#9CA3AF] mb-1">Episode #</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={200}
-                    required
-                    value={epNumber}
-                    onChange={(e) => setEpNumber(e.target.value)}
-                    className="w-full bg-[#12141A] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[#9CA3AF] mb-1">Runtime Label</label>
-                  <input
-                    type="text"
-                    value={epDurationLabel}
-                    onChange={(e) => setEpDurationLabel(e.target.value)}
-                    className="w-full bg-[#12141A] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] text-[#9CA3AF] mb-1">Clip Seconds</label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={36000}
-                    value={epDurationSeconds}
-                    onChange={(e) => setEpDurationSeconds(e.target.value)}
-                    className="w-full bg-[#12141A] border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
-                  />
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <input
-                  type="text"
-                  required
-                  minLength={2}
-                  value={epTitle}
-                  onChange={(e) => setEpTitle(e.target.value)}
-                  placeholder="Episode title *"
-                  className="w-full bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                />
-                <select
-                  value={epMediaFilename}
-                  onChange={(e) => setEpMediaFilename(e.target.value)}
-                  className="w-full bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-                >
-                  {(overview?.studioVideos ?? []).map((f) => (
-                    <option key={f} value={f}>
-                      Stream: {f}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <textarea
-                rows={2}
-                value={epSynopsis}
-                onChange={(e) => setEpSynopsis(e.target.value)}
-                placeholder="Episode synopsis..."
-                className="w-full bg-[#12141A] border border-white/15 rounded-lg px-3 py-2 text-xs text-white"
-              />
-              <button
-                type="submit"
-                disabled={epSaving || epTitle.trim().length < 2}
-                className="px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#C80812] disabled:opacity-50 text-xs font-semibold text-white inline-flex items-center gap-1.5"
-              >
-                {epSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                Add Episode
-              </button>
-            </form>
-
-            <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-              {loadingEpisodes ? (
-                <div className="py-6 text-center text-xs text-[#9CA3AF]">Loading episodes...</div>
-              ) : seriesEpisodes.length === 0 ? (
-                <div className="py-6 text-center text-xs text-[#9CA3AF]">No episodes yet for this series.</div>
-              ) : (
-                seriesEpisodes.map((ep) => (
-                  <div
-                    key={ep.id}
-                    className="flex items-center justify-between gap-3 rounded-xl bg-[#0B0D12] border border-white/10 p-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="font-mono-code tabular-nums font-semibold text-[#E50914]">
-                          S{ep.seasonNumber} E{ep.episodeNumber}
-                        </span>
-                        <span className="font-semibold text-white truncate">{ep.title}</span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-[#9CA3AF]">
-                          {ep.isCustom ? 'Custom' : 'Studio'}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[#9CA3AF] truncate mt-0.5">{ep.durationLabel} · {ep.synopsis}</div>
-                    </div>
-                    {ep.isCustom && (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteEp(ep)}
-                        aria-label={`Delete S${ep.seasonNumber} E${ep.episodeNumber}`}
-                        className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#FCA5A5] hover:bg-[#E50914]/15 shrink-0"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
+        <EpisodeManagerModal
+          series={managingSeries}
+          studioVideos={overview?.studioVideos ?? []}
+          onClose={() => setManagingSeries(null)}
+          onChanged={props.onEpisodeChanged}
+          onError={props.onEpisodeError}
+        />
       )}
-
-      <ConfirmDialog
-        open={Boolean(confirmDeleteEp)}
-        title="Delete Episode"
-        description={`Remove S${confirmDeleteEp?.seasonNumber ?? 1} E${confirmDeleteEp?.episodeNumber ?? 1} "${confirmDeleteEp?.title ?? ''}" from "${managingSeries?.title ?? ''}"? This will be logged in the Activity Log.`}
-        confirmLabel="Delete Episode"
-        busy={deletingEp}
-        onCancel={() => {
-          if (!deletingEp) setConfirmDeleteEp(null);
-        }}
-        onConfirm={() => {
-          if (confirmDeleteEp) void handleDeleteEpisode(confirmDeleteEp);
-        }}
-      />
     </>
   );
 }

@@ -1,18 +1,52 @@
-import { useMemo, useState } from 'react';
-import { ChevronDown, Film, RotateCcw, Search, X } from 'lucide-react';
-import type { MaturityRating, MediaItem } from '../types';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  BellOff,
+  CalendarClock,
+  ChevronDown,
+  Film,
+  FolderHeart,
+  List,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
+import type { CollectionItem, MaturityRating, MediaItem } from '../types';
 import { CinemaCard } from './CinemaCard';
+import { CollectionsTabPanel } from './CollectionsTabPanel';
 
+export type MyListTab = 'saved' | 'collections' | 'reminders';
 type MyListSort = 'featured' | 'newest' | 'rated' | 'title' | 'in_progress';
 
 interface MyListViewProps {
   profileName: string;
   maxRating: MaturityRating;
   items: MediaItem[];
+  upcomingItems: MediaItem[];
+  collections: CollectionItem[];
+  initialTab?: MyListTab;
+  tabNonce?: number;
   onPlay: (item: MediaItem) => void;
   onMoreInfo: (item: MediaItem) => void;
   onToggleWatchlist: (item: MediaItem) => void;
   onToggleFavorite: (item: MediaItem) => void;
+  onToggleReminder: (item: MediaItem) => void;
+  onCreateCollection: (payload: {
+    title: string;
+    description: string;
+    isShared: boolean;
+    pinToHome: boolean;
+  }) => Promise<void>;
+  onUpdateCollection: (
+    collectionId: string,
+    payload: {
+      title?: string;
+      description?: string;
+      isShared?: boolean;
+      pinToHome?: boolean;
+    }
+  ) => Promise<void>;
+  onDeleteCollection: (collectionId: string) => Promise<void>;
+  onToggleCollectionItem: (collectionId: string, mediaId: string) => Promise<void>;
   onExplore: () => void;
 }
 
@@ -20,16 +54,35 @@ export function MyListView({
   profileName,
   maxRating,
   items,
+  upcomingItems,
+  collections,
+  initialTab = 'saved',
+  tabNonce = 0,
   onPlay,
   onMoreInfo,
   onToggleWatchlist,
   onToggleFavorite,
+  onToggleReminder,
+  onCreateCollection,
+  onUpdateCollection,
+  onDeleteCollection,
+  onToggleCollectionItem,
   onExplore,
 }: MyListViewProps) {
+  const [activeTab, setActiveTab] = useState<MyListTab>(initialTab);
   const [genreFilter, setGenreFilter] = useState('All Genres');
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'show'>('all');
   const [sortBy, setSortBy] = useState<MyListSort>('featured');
   const [query, setQuery] = useState('');
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab, tabNonce]);
+
+  const reminderItems = useMemo(
+    () => upcomingItems.filter((item) => Boolean(item.reminderSet)),
+    [upcomingItems]
+  );
 
   const availableGenres = useMemo(() => {
     const set = new Set<string>();
@@ -64,17 +117,55 @@ export function MyListView({
 
   return (
     <section className="max-w-[1440px] mx-auto px-6 sm:px-10 pt-28 pb-20 space-y-6">
-      <div className="border-b border-white/10 pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5">
-            My List
-          </h1>
-          <p className="text-sm text-[#9CA3AF]">
-            Saved films and series for {profileName} · {items.length} title{items.length === 1 ? '' : 's'}
-          </p>
+      <div className="border-b border-white/10 pb-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="space-y-3">
+          <div>
+            <h1 className="font-display text-3xl font-bold tracking-tight text-white mb-1.5">
+              My List &amp; Collections
+            </h1>
+            <p className="text-sm text-[#9CA3AF]">
+              Saved queue, household collections, and premiere reminders for {profileName}
+            </p>
+          </div>
+
+          <div className="inline-flex items-center gap-1 p-1 bg-[#12141A] border border-white/10 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setActiveTab('saved')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'saved' ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              <List className="w-3.5 h-3.5" />
+              Saved List
+              <span className="font-mono-code tabular-nums opacity-75">({items.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('collections')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'collections' ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              <FolderHeart className="w-3.5 h-3.5" />
+              Collections
+              <span className="font-mono-code tabular-nums opacity-75">({collections.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('reminders')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                activeTab === 'reminders' ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
+              }`}
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              Reminders
+              <span className="font-mono-code tabular-nums opacity-75">({reminderItems.length})</span>
+            </button>
+          </div>
         </div>
 
-        {items.length > 0 && (
+        {activeTab === 'saved' && items.length > 0 && (
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="relative w-full sm:w-52">
               <Search className="w-3.5 h-3.5 text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -118,113 +209,199 @@ export function MyListView({
         )}
       </div>
 
-      {items.length > 0 && (
-        <div className="bg-[#12141A] border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1 p-0.5 bg-[#08090B] border border-white/10 rounded-lg">
-              {([
-                ['all', 'All'],
-                ['movie', 'Movies'],
-                ['show', 'Series'],
-              ] as const).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setTypeFilter(key)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                    typeFilter === key ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {availableGenres.map((genre) => (
-                <button
-                  key={genre}
-                  type="button"
-                  onClick={() => setGenreFilter(genre)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                    genreFilter === genre
-                      ? 'bg-[#E50914] border-[#E50914] text-white'
-                      : 'bg-[#08090B] border-white/10 text-[#D1D5DB] hover:text-white'
-                  }`}
-                >
-                  {genre}
-                </button>
-              ))}
-            </div>
+      {activeTab === 'collections' ? (
+        <CollectionsTabPanel
+          collections={collections}
+          onCreateCollection={onCreateCollection}
+          onUpdateCollection={onUpdateCollection}
+          onDeleteCollection={onDeleteCollection}
+          onToggleCollectionItem={onToggleCollectionItem}
+          onPlay={onPlay}
+          onMoreInfo={onMoreInfo}
+        />
+      ) : activeTab === 'reminders' ? (
+        reminderItems.length === 0 ? (
+          <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl space-y-2">
+            <CalendarClock className="w-8 h-8 text-[#6B7280] mx-auto" />
+            <p className="text-sm font-medium text-white">No active release reminders</p>
+            <p className="text-xs text-[#9CA3AF] mb-4">
+              Click &ldquo;Remind Me&rdquo; on any Coming Soon title to track its premiere here.
+            </p>
+            <button
+              type="button"
+              onClick={onExplore}
+              className="mt-2 px-5 py-2.5 bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white rounded-lg"
+            >
+              Browse Coming Soon
+            </button>
           </div>
+        ) : (
+          <div className="space-y-3">
+            {reminderItems.map((item) => (
+              <div
+                key={item.id}
+                className="bg-[#12141A] border border-white/10 hover:border-white/25 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center gap-4 transition-colors"
+              >
+                <button
+                  type="button"
+                  onClick={() => onMoreInfo(item)}
+                  className="w-full sm:w-44 aspect-video rounded-xl overflow-hidden bg-[#161820] shrink-0"
+                >
+                  <img
+                    src={item.backdropUrl}
+                    alt={item.title}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
+                  />
+                </button>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded bg-purple-500/20 border border-purple-400/35 text-purple-200">
+                      {item.releaseDateLabel ? `Premieres ${item.releaseDateLabel}` : 'Coming Soon'}
+                    </span>
+                    <span className="text-[11px] font-mono-code text-[#9CA3AF]">{item.maturityRating}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onMoreInfo(item)}
+                    className="font-display text-lg font-bold text-white hover:underline text-left"
+                  >
+                    {item.title}
+                  </button>
+                  <p className="text-xs text-[#D1D5DB] line-clamp-2">{item.tagline || item.synopsis}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => onMoreInfo(item)}
+                    className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
+                  >
+                    Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleReminder(item)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#E50914]/15 hover:bg-[#E50914]/25 border border-[#E50914]/40 text-xs font-medium text-[#FCA5A5]"
+                  >
+                    <BellOff className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <>
+          {items.length > 0 && (
+            <div className="bg-[#12141A] border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 p-0.5 bg-[#08090B] border border-white/10 rounded-lg">
+                  {([
+                    ['all', 'All'],
+                    ['movie', 'Movies'],
+                    ['show', 'Series'],
+                  ] as const).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setTypeFilter(key)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                        typeFilter === key ? 'bg-white text-[#08090B]' : 'text-[#9CA3AF] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
 
-          <div className="flex items-center gap-3 ml-auto">
-            <span className="font-mono-code tabular-nums text-xs text-[#9CA3AF]">
-              {filteredItems.length} of {items.length}
-            </span>
-            {hasFilters && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {availableGenres.map((genre) => (
+                    <button
+                      key={genre}
+                      type="button"
+                      onClick={() => setGenreFilter(genre)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        genreFilter === genre
+                          ? 'bg-[#E50914] border-[#E50914] text-white'
+                          : 'bg-[#08090B] border-white/10 text-[#D1D5DB] hover:text-white'
+                      }`}
+                    >
+                      {genre}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 ml-auto">
+                <span className="font-mono-code tabular-nums text-xs text-[#9CA3AF]">
+                  {filteredItems.length} of {items.length}
+                </span>
+                {hasFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGenreFilter('All Genres');
+                      setTypeFilter('all');
+                      setSortBy('featured');
+                      setQuery('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {items.length === 0 ? (
+            <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl">
+              <Film className="w-8 h-8 text-[#6B7280] mx-auto mb-3" />
+              <p className="text-sm text-white font-medium mb-1">Your list is empty</p>
+              <p className="text-xs text-[#9CA3AF] mb-5">
+                Add films or shows from Home or Browse to queue them for later viewing.
+              </p>
+              <button
+                type="button"
+                onClick={onExplore}
+                className="px-5 py-2.5 bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white rounded-lg"
+              >
+                Explore Library
+              </button>
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="py-16 text-center bg-[#12141A] border border-white/10 rounded-2xl text-xs text-[#9CA3AF] space-y-3">
+              <p className="text-sm text-white font-medium">No saved titles match your filters</p>
               <button
                 type="button"
                 onClick={() => {
                   setGenreFilter('All Genres');
                   setTypeFilter('all');
-                  setSortBy('featured');
                   setQuery('');
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs text-white"
+                className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium"
               >
-                <RotateCcw className="w-3 h-3" />
-                Reset
+                Clear Filters
               </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {items.length === 0 ? (
-        <div className="py-20 text-center bg-[#12141A] border border-white/10 rounded-2xl">
-          <Film className="w-8 h-8 text-[#6B7280] mx-auto mb-3" />
-          <p className="text-sm text-white font-medium mb-1">Your list is empty</p>
-          <p className="text-xs text-[#9CA3AF] mb-5">
-            Add films or shows from Home or Browse to queue them for later viewing.
-          </p>
-          <button
-            type="button"
-            onClick={onExplore}
-            className="px-5 py-2.5 bg-[#E50914] hover:bg-[#C80812] text-xs font-semibold text-white rounded-lg"
-          >
-            Explore Library
-          </button>
-        </div>
-      ) : filteredItems.length === 0 ? (
-        <div className="py-16 text-center bg-[#12141A] border border-white/10 rounded-2xl text-xs text-[#9CA3AF] space-y-3">
-          <p className="text-sm text-white font-medium">No saved titles match your filters</p>
-          <button
-            type="button"
-            onClick={() => {
-              setGenreFilter('All Genres');
-              setTypeFilter('all');
-              setQuery('');
-            }}
-            className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-medium"
-          >
-            Clear Filters
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-          {filteredItems.map((item) => (
-            <CinemaCard
-              key={item.id}
-              item={item}
-              onPlay={onPlay}
-              onMoreInfo={onMoreInfo}
-              onToggleWatchlist={onToggleWatchlist}
-              onToggleFavorite={onToggleFavorite}
-              maxRating={maxRating}
-            />
-          ))}
-        </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+              {filteredItems.map((item) => (
+                <CinemaCard
+                  key={item.id}
+                  item={item}
+                  onPlay={onPlay}
+                  onMoreInfo={onMoreInfo}
+                  onToggleWatchlist={onToggleWatchlist}
+                  onToggleFavorite={onToggleFavorite}
+                  maxRating={maxRating}
+                />
+              ))}
+            </div>
+          )}
+        </>
       )}
     </section>
   );

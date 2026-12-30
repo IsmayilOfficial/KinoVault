@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Flag,
+  FolderHeart,
   Layers,
   Loader2,
   MessageSquare,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
 import type {
+  CollectionItem,
   EpisodeItem,
   MediaCommentItem,
   MediaCommentsResponse,
@@ -31,10 +33,13 @@ import { ProfileAvatar } from './ProfileAvatar';
 interface TitleDetailModalProps {
   item: MediaItem;
   catalogItems?: MediaItem[];
+  collections?: CollectionItem[];
   onClose: () => void;
   onPlay: (item: MediaItem, episode?: EpisodeItem | null, allEpisodes?: EpisodeItem[]) => void;
   onToggleWatchlist: (item: MediaItem) => void;
   onToggleReminder?: (item: MediaItem) => void;
+  onToggleCollectionItem?: (collectionId: string, mediaId: string) => Promise<void>;
+  onOpenCollections?: () => void;
   onReportIssue?: (item: MediaItem) => void;
   onSelectRelated?: (item: MediaItem) => void;
   onRatingUpdated?: (mediaId: string, averageRating: number | null, ratingCount: number) => void;
@@ -43,14 +48,18 @@ interface TitleDetailModalProps {
 export function TitleDetailModal({
   item,
   catalogItems = [],
+  collections = [],
   onClose,
   onPlay,
   onToggleWatchlist,
   onToggleReminder,
+  onToggleCollectionItem,
+  onOpenCollections,
   onReportIssue,
   onSelectRelated,
   onRatingUpdated,
 }: TitleDetailModalProps) {
+  const [collectionMenuOpen, setCollectionMenuOpen] = useState(false);
   const [comments, setComments] = useState<MediaCommentItem[]>([]);
   const [rating, setRating] = useState<MediaRatingSummary>({
     averageRating: item.averageRating ?? null,
@@ -120,6 +129,7 @@ export function TitleDetailModal({
     setCommentText('');
     setHoverStar(null);
     setConfirmDeleteComment(null);
+    setCollectionMenuOpen(false);
   }, [loadCommentsAndRating, loadEpisodes]);
 
   useEffect(() => {
@@ -354,6 +364,72 @@ export function TitleDetailModal({
                   </>
                 )}
               </button>
+
+              {onToggleCollectionItem && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-expanded={collectionMenuOpen}
+                    onClick={() => setCollectionMenuOpen((o) => !o)}
+                    className="px-4 py-2.5 bg-[#1D2029] hover:bg-[#262A36] border border-white/15 text-white text-sm font-medium rounded-lg inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    <FolderHeart className="w-4 h-4 text-[#E50914]" />
+                    Collection
+                  </button>
+                  {collectionMenuOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Add to collection"
+                      className="absolute left-0 mt-2 w-60 bg-[#12141A] border border-white/15 rounded-xl shadow-2xl p-2 z-30 space-y-1"
+                    >
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#9CA3AF]">
+                        Add to Collection
+                      </div>
+                      {collections.filter((c) => c.canEdit).length === 0 ? (
+                        <div className="px-2 py-2 text-xs text-[#9CA3AF]">
+                          No editable collections yet.
+                        </div>
+                      ) : (
+                        collections
+                          .filter((c) => c.canEdit)
+                          .map((col) => {
+                            const included = col.mediaIds.includes(item.id);
+                            return (
+                              <button
+                                key={col.id}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={included}
+                                onClick={() => void onToggleCollectionItem(col.id, item.id)}
+                                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs text-white hover:bg-white/10 text-left transition-colors"
+                              >
+                                <span className="truncate">{col.title}</span>
+                                {included ? (
+                                  <Check className="w-3.5 h-3.5 text-[#E50914] shrink-0" />
+                                ) : (
+                                  <Plus className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })
+                      )}
+                      {onOpenCollections && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollectionMenuOpen(false);
+                            onClose();
+                            onOpenCollections();
+                          }}
+                          className="w-full mt-1 pt-2 border-t border-white/10 px-2.5 py-1.5 text-[11px] font-medium text-[#FCA5A5] hover:text-white text-left"
+                        >
+                          Manage Collections →
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {onReportIssue && (
                 <button

@@ -41,6 +41,9 @@ interface NavbarProps {
   onSearchChange: (q: string) => void;
   onSwitchProfile: () => void;
   onOpenSupport: () => void;
+  onOpenNotifications?: () => void;
+  unreadNotificationsCount?: number;
+  onOpenCommandPalette?: () => void;
   onOpenAdminIssues?: () => void;
   adminIssueCounts?: {
     open: number;
@@ -144,6 +147,9 @@ export function Navbar({
   onSearchChange,
   onSwitchProfile,
   onOpenSupport,
+  onOpenNotifications,
+  unreadNotificationsCount = 0,
+  onOpenCommandPalette,
   onOpenAdminIssues,
   adminIssueCounts,
   onSignOut,
@@ -376,6 +382,21 @@ export function Navbar({
             )}
           </button>
 
+          {onOpenCommandPalette && !searchOpen && (
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              aria-label="Quick search command palette"
+              className="hidden lg:inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-[#9CA3AF] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" />
+              <span>Quick Find</span>
+              <kbd className="font-mono-code text-[10px] text-[#D1D5DB] bg-[#08090B] border border-white/15 rounded px-1 py-0.5 leading-none">
+                ⌘K
+              </kbd>
+            </button>
+          )}
+
           {searchOpen ? (
             <div className="flex items-center bg-[#12141A] border border-white/20 rounded-lg px-2.5 py-1.5">
               <Search className="w-4 h-4 text-[#9CA3AF] shrink-0 mr-2" />
@@ -409,57 +430,60 @@ export function Navbar({
               type="button"
               onClick={() => setSearchOpen(true)}
               aria-label="Search library"
-              className="p-2 text-[#D1D5DB] hover:text-white rounded-lg hover:bg-white/5 transition-colors"
+              className={`p-2 text-[#D1D5DB] hover:text-white rounded-lg hover:bg-white/5 transition-colors ${
+                onOpenCommandPalette ? 'lg:hidden' : ''
+              }`}
             >
               <Search className="w-4 h-4" />
             </button>
           )}
 
-          {isAdminProfile && (
-            <button
-              type="button"
-              onClick={() => {
-                setOpenMegaMenu(null);
-                setMenuOpen(false);
-                if (onOpenAdminIssues) {
-                  onOpenAdminIssues();
-                } else {
-                  onNavigate('admin');
+          {(() => {
+            const adminOpen = isAdminProfile ? (adminIssueCounts?.open ?? 0) : 0;
+            const totalBadge = unreadNotificationsCount + adminOpen;
+            const inProgressOnly = totalBadge === 0 && isAdminProfile && (adminIssueCounts?.inProgress ?? 0) > 0;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpenMegaMenu(null);
+                  setMenuOpen(false);
+                  if (onOpenNotifications) {
+                    onOpenNotifications();
+                  } else if (isAdminProfile && onOpenAdminIssues) {
+                    onOpenAdminIssues();
+                  }
+                }}
+                aria-label={
+                  totalBadge > 0
+                    ? `${totalBadge} unread notification${totalBadge === 1 ? '' : 's'}. Open Notifications.`
+                    : 'Open Notifications'
                 }
-              }}
-              aria-label={
-                (adminIssueCounts?.open ?? 0) > 0
-                  ? `${adminIssueCounts!.open} new user-reported issue${adminIssueCounts!.open === 1 ? '' : 's'}. Open Admin Issues.`
-                  : 'User Issues & Feedback Inbox'
-              }
-              title={
-                (adminIssueCounts?.open ?? 0) > 0
-                  ? `${adminIssueCounts!.open} new open issue${adminIssueCounts!.open === 1 ? '' : 's'}${
-                      (adminIssueCounts?.inProgress ?? 0) > 0 ? ` · ${adminIssueCounts!.inProgress} in progress` : ''
-                    }`
-                  : (adminIssueCounts?.inProgress ?? 0) > 0
-                    ? `${adminIssueCounts!.inProgress} issue${adminIssueCounts!.inProgress === 1 ? '' : 's'} in progress`
-                    : 'No new user issues'
-              }
-              className={`relative p-2 rounded-lg transition-colors shrink-0 ${
-                (adminIssueCounts?.open ?? 0) > 0
-                  ? 'text-white bg-[#E50914]/15 hover:bg-[#E50914]/25 border border-[#E50914]/45'
-                  : 'text-[#D1D5DB] hover:text-white hover:bg-white/5 border border-transparent'
-              }`}
-            >
-              <Bell className="w-4 h-4" aria-hidden="true" />
-              {(adminIssueCounts?.open ?? 0) > 0 ? (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E50914] text-white font-mono-code tabular-nums text-[10px] font-bold leading-none flex items-center justify-center ring-2 ring-[#08090B]">
-                  {adminIssueCounts!.open > 99 ? '99+' : adminIssueCounts!.open}
-                </span>
-              ) : (adminIssueCounts?.inProgress ?? 0) > 0 ? (
-                <span
-                  aria-hidden="true"
-                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#08090B]"
-                />
-              ) : null}
-            </button>
-          )}
+                title={
+                  totalBadge > 0
+                    ? `${totalBadge} unread alert${totalBadge === 1 ? '' : 's'}`
+                    : 'Notifications'
+                }
+                className={`relative p-2 rounded-lg transition-colors shrink-0 ${
+                  totalBadge > 0
+                    ? 'text-white bg-[#E50914]/15 hover:bg-[#E50914]/25 border border-[#E50914]/45'
+                    : 'text-[#D1D5DB] hover:text-white hover:bg-white/5 border border-transparent'
+                }`}
+              >
+                <Bell className="w-4 h-4" aria-hidden="true" />
+                {totalBadge > 0 ? (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#E50914] text-white font-mono-code tabular-nums text-[10px] font-bold leading-none flex items-center justify-center ring-2 ring-[#08090B]">
+                    {totalBadge > 99 ? '99+' : totalBadge}
+                  </span>
+                ) : inProgressOnly ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-400 ring-2 ring-[#08090B]"
+                  />
+                ) : null}
+              </button>
+            );
+          })()}
 
           <div className="relative" ref={menuRef}>
             <button

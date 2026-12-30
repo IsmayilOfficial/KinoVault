@@ -21,6 +21,7 @@ CREATE TABLE user_profiles (
     failed_pin_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
     pin_locked_until DATETIME NULL,
     is_primary TINYINT(1) NOT NULL DEFAULT 0,
+    notifications_read_at DATETIME NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT fk_profiles_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     INDEX idx_profiles_user (user_id)
@@ -267,4 +268,31 @@ CREATE TABLE media_chapters (
     start_sec INT UNSIGNED NOT NULL DEFAULT 0,
     CONSTRAINT fk_ch_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
     INDEX idx_ch_media_order (media_id, episode_id, start_sec)
+) ENGINE=InnoDB;
+
+CREATE TABLE collections (
+    id CHAR(36) PRIMARY KEY,
+    user_id CHAR(36) NOT NULL,
+    created_by_profile_id CHAR(36) NOT NULL,
+    created_by_name VARCHAR(32) NOT NULL,
+    title VARCHAR(48) NOT NULL,
+    description VARCHAR(180) NOT NULL DEFAULT '',
+    is_shared TINYINT(1) NOT NULL DEFAULT 0,
+    pin_to_home TINYINT(1) NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_col_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_col_profile FOREIGN KEY (created_by_profile_id) REFERENCES user_profiles(id) ON DELETE CASCADE,
+    INDEX idx_col_user_pin (user_id, pin_to_home DESC, updated_at DESC)
+) ENGINE=InnoDB;
+
+CREATE TABLE collection_items (
+    collection_id CHAR(36) NOT NULL,
+    media_id VARCHAR(64) NOT NULL,
+    sort_order SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    added_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (collection_id, media_id),
+    CONSTRAINT fk_ci_collection FOREIGN KEY (collection_id) REFERENCES collections(id) ON DELETE CASCADE,
+    CONSTRAINT fk_ci_media FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE,
+    INDEX idx_ci_col_order (collection_id, sort_order, added_at)
 ) ENGINE=InnoDB;

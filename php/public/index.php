@@ -409,6 +409,80 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
         $flashError = $res['error'] ?? 'Unable to update release reminder.';
+    } elseif ($action === 'create_collection' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::createCollection($userId, $active, $_POST);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'update_collection' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::updateCollection($userId, $active, trim((string)($_POST['collection_id'] ?? '')), $_POST);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'toggle_collection_item' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::toggleCollectionItem(
+            $userId,
+            $active,
+            trim((string)($_POST['collection_id'] ?? '')),
+            trim((string)($_POST['media_id'] ?? ''))
+        );
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'delete_collection' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::deleteCollection($userId, $active, trim((string)($_POST['collection_id'] ?? '')));
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
+        $flashError = $res['error'] ?? '';
+    } elseif ($action === 'mark_notifications_read' && $userId && $profileId) {
+        $active = ProfileController::getActiveProfile($userId, $profileId);
+        if (!$active) {
+            http_response_code(401);
+            exit('Active profile required');
+        }
+        $res = CatalogController::markNotificationsRead($userId, $active);
+        if ($wantsJson()) {
+            header('Content-Type: application/json; charset=utf-8');
+            http_response_code((int)$res['status']);
+            echo json_encode($res);
+            exit;
+        }
     }
 }
 
@@ -682,6 +756,28 @@ if ($action === 'reminders' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJso
         exit;
     }
     echo json_encode(['media_ids' => CatalogController::listReminders($activeProfile)]);
+    exit;
+}
+
+if ($action === 'collections' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    echo json_encode(['collections' => CatalogController::listCollections($userId, $activeProfile)]);
+    exit;
+}
+
+if ($action === 'notifications' && $_SERVER['REQUEST_METHOD'] === 'GET' && $wantsJson()) {
+    header('Content-Type: application/json; charset=utf-8');
+    if (!$userId || !$activeProfile) {
+        http_response_code(401);
+        echo json_encode(['error' => 'Active profile required.']);
+        exit;
+    }
+    echo json_encode(CatalogController::listNotifications($userId, $activeProfile));
     exit;
 }
 

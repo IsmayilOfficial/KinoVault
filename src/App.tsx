@@ -5,10 +5,12 @@ import { AuthGate } from './components/AuthGate';
 import { BrowseSavedBar, type SavedBrowseFilter } from './components/BrowseSavedBar';
 import { CinemaCard } from './components/CinemaCard';
 import { CinemaRow } from './components/CinemaRow';
+import { CommandPaletteModal } from './components/CommandPaletteModal';
 import { HeroBanner } from './components/HeroBanner';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { MyListView } from './components/MyListView';
+import { MyListView, type MyListTab } from './components/MyListView';
 import { Navbar, type BrowsePreset, type NavSection } from './components/Navbar';
+import { NotificationsDrawer } from './components/NotificationsDrawer';
 import { ProfileGate } from './components/ProfileGate';
 import { ProfileHistoryView } from './components/ProfileHistoryView';
 import { SecurityCenterView } from './components/SecurityCenterView';
@@ -21,9 +23,12 @@ import type {
   AuthStateResponse,
   CatalogResponse,
   CatalogSort,
+  CollectionItem,
+  CollectionsResponse,
   EpisodeItem,
   MediaEpisodesResponse,
   MediaItem,
+  NotificationsResponse,
   RecommendationsResponse,
   ReleaseStatus,
   UpcomingCatalogResponse,
@@ -82,6 +87,17 @@ export default function App() {
     total: 0,
   });
   const [adminIssuesNonce, setAdminIssuesNonce] = useState(0);
+  const [collections, setCollections] = useState<CollectionItem[]>([]);
+  const [notificationsData, setNotificationsData] = useState<NotificationsResponse>({
+    notifications: [],
+    unreadCount: 0,
+    remindersCount: 0,
+    lastReadAt: 0,
+  });
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [myListTab, setMyListTab] = useState<MyListTab>('saved');
+  const [myListTabNonce, setMyListTabNonce] = useState(0);
   const [selectedBrowseIndex, setSelectedBrowseIndex] = useState<number | null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [savedFilters, setSavedFilters] = useState<SavedBrowseFilter[]>([]);
@@ -242,14 +258,26 @@ export default function App() {
     void syncAuthState();
   }, [syncAuthState]);
 
+  const loadNotifications = useCallback(async () => {
+    if (!activeProfile) return;
+    try {
+      const res = await apiRequest<NotificationsResponse>('/api/notifications');
+      setNotificationsData(res);
+    } catch {
+      // Preserve existing state on transient errors
+    }
+  }, [activeProfile]);
+
   const loadCatalog = useCallback(async () => {
     if (!activeProfile) return;
     setCatalogLoading(true);
     try {
-      const [catalogResult, upcomingResult, recResult] = await Promise.allSettled([
+      const [catalogResult, upcomingResult, recResult, colResult, notifResult] = await Promise.allSettled([
         apiRequest<CatalogResponse>('/api/catalog'),
         apiRequest<UpcomingCatalogResponse>('/api/catalog/upcoming'),
         apiRequest<RecommendationsResponse>('/api/catalog/recommendations'),
+        apiRequest<CollectionsResponse>('/api/collections'),
+        apiRequest<NotificationsResponse>('/api/notifications'),
       ]);
 
       if (catalogResult.status === 'fulfilled') {
@@ -272,6 +300,13 @@ export default function App() {
       } else {
         setRecommendations({ basisTitle: null, reason: 'Recommended for You', items: [] });
       }
+
+      if (colResult.status === 'fulfilled') {
+        setCollections(colResult.value.collections);
+      }
+      if (notifResult.status === 'fulfilled') {
+        setNotificationsData(notifResult.value);
+      }
     } finally {
       setCatalogLoading(false);
     }
@@ -283,9 +318,24 @@ export default function App() {
     } else {
       setCatalog([]);
       setUpcomingItems([]);
+      setCollections([]);
+      setNotificationsData({ notifications: [], unreadCount: 0, remindersCount: 0, lastReadAt: 0 });
       setRecommendations({ basisTitle: null, reason: 'Recommended for You', items: [] });
     }
   }, [activeProfile, loadCatalog]);
+
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    if (!activeProfile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeProfile]);
 
   const isPrimaryAdmin = Boolean(activeProfile?.isPrimary && !activeProfile.isKids);
 
@@ -430,8 +480,12 @@ export default function App() {
     setProfiles([]);
     setActiveProfile(null);
     setSupportModalState({ open: false, preselectedMedia: null });
+    setNotificationsOpen(false);
+    setCommandPaletteOpen(false);
     setCatalog([]);
     setUpcomingItems([]);
+    setCollections([]);
+    setNotificationsData({ notifications: [], unreadCount: 0, remindersCount: 0, lastReadAt: 0 });
     setSection('home');
   }
 
@@ -447,7 +501,11 @@ export default function App() {
     setPlayingEpisodes([]);
     setDetailItem(null);
     setSupportModalState({ open: false, preselectedMedia: null });
+    setNotificationsOpen(false);
+    setCommandPaletteOpen(false);
     setUpcomingItems([]);
+    setCollections([]);
+    setNotificationsData({ notifications: [], unreadCount: 0, remindersCount: 0, lastReadAt: 0 });
     resetBrowseFilters(false);
   }
 
@@ -468,10 +526,72 @@ export default function App() {
         { method: 'POST' }
       );
       applyReminder(res.reminderSet);
+      void loadNotifications();
     } catch {
       applyReminder(!nextReminder);
     }
   }
+
+  const handleCreateCollection = useCallback(
+    async (payload: { title: string; description: string; isShared: boolean; pinToHome: boolean }) => {
+      const res = await apiRequest<{ collection: CollectionItem }>('/api/collections', {
+        method: 'POST',
+        body: payload,
+      });
+      setCollections((prev) => [res.collection, ...prev]);
+    },
+    []
+  );
+
+  const handleUpdateCollection = useCallback(
+    async (
+      collectionId: string,
+      payload: { title?: string; description?: string; isShared?: boolean; pinToHome?: boolean }
+    ) => {
+      const res = await apiRequest<{ collection: CollectionItem }>(
+        `/api/collections/${encodeURIComponent(collectionId)}`,
+        { method: 'PATCH', body: payload }
+      );
+      setCollections((prev) => prev.map((c) => (c.id === collectionId ? res.collection : c)));
+    },
+    []
+  );
+
+  const handleDeleteCollection = useCallback(async (collectionId: string) => {
+    await apiRequest(`/api/collections/${encodeURIComponent(collectionId)}`, { method: 'DELETE' });
+    setCollections((prev) => prev.filter((c) => c.id !== collectionId));
+  }, []);
+
+  const handleToggleCollectionItem = useCallback(async (collectionId: string, mediaId: string) => {
+    const res = await apiRequest<{ collection: CollectionItem; added: boolean }>(
+      `/api/collections/${encodeURIComponent(collectionId)}/items`,
+      { method: 'POST', body: { mediaId } }
+    );
+    setCollections((prev) => prev.map((c) => (c.id === collectionId ? res.collection : c)));
+  }, []);
+
+  const handleMarkNotificationsRead = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ ok: boolean; lastReadAt: number }>('/api/notifications/mark-read', {
+        method: 'POST',
+      });
+      setNotificationsData((prev) => ({
+        ...prev,
+        unreadCount: 0,
+        lastReadAt: res.lastReadAt,
+        notifications: prev.notifications.map((n) => ({ ...n, unread: false })),
+      }));
+    } catch {
+      // Ignore
+    }
+  }, []);
+
+  const openMyListWithTab = useCallback((tab: MyListTab) => {
+    setMyListTab(tab);
+    setMyListTabNonce((n) => n + 1);
+    setSection('watchlist');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   async function handleToggleWatchlist(item: MediaItem) {
     try {
@@ -767,6 +887,10 @@ export default function App() {
     return [...catalog, ...upcomingItems].filter((item) => item.inWatchlist);
   }, [catalog, upcomingItems]);
 
+  const pinnedCollections = useMemo(() => {
+    return collections.filter((col) => col.pinToHome && col.items.length > 0);
+  }, [collections]);
+
   const moviesRow = useMemo(() => {
     return catalog.filter((item) => item.mediaType === 'movie');
   }, [catalog]);
@@ -857,6 +981,12 @@ export default function App() {
         }}
         onSwitchProfile={handleSwitchProfile}
         onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
+        onOpenNotifications={() => {
+          void loadNotifications();
+          setNotificationsOpen(true);
+        }}
+        unreadNotificationsCount={notificationsData.unreadCount}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
         adminIssueCounts={isPrimaryAdmin ? adminIssueCounts : undefined}
         onOpenAdminIssues={() => {
           if (!isPrimaryAdmin) return;
@@ -1303,10 +1433,19 @@ export default function App() {
             profileName={activeProfile.name}
             maxRating={activeProfile.maxRating}
             items={myListItems}
+            upcomingItems={upcomingItems}
+            collections={collections}
+            initialTab={myListTab}
+            tabNonce={myListTabNonce}
             onPlay={(item) => handlePlayMedia(item)}
             onMoreInfo={setDetailItem}
             onToggleWatchlist={handleToggleWatchlist}
             onToggleFavorite={handleToggleFavorite}
+            onToggleReminder={handleToggleReminder}
+            onCreateCollection={handleCreateCollection}
+            onUpdateCollection={handleUpdateCollection}
+            onDeleteCollection={handleDeleteCollection}
+            onToggleCollectionItem={handleToggleCollectionItem}
             onExplore={() => setSection('browse')}
           />
         ) : (
@@ -1361,6 +1500,20 @@ export default function App() {
                   maxRating={activeProfile.maxRating}
                 />
               )}
+
+              {pinnedCollections.map((col) => (
+                <CinemaRow
+                  key={col.id}
+                  title={col.title}
+                  subtitle={col.description || `Curated by ${col.createdByName}`}
+                  items={col.items}
+                  onPlay={(item) => (item.isUpcoming ? setDetailItem(item) : handlePlayMedia(item))}
+                  onMoreInfo={setDetailItem}
+                  onToggleWatchlist={handleToggleWatchlist}
+                  onToggleFavorite={handleToggleFavorite}
+                  maxRating={activeProfile.maxRating}
+                />
+              ))}
 
               <CinemaRow
                 title="Popular"
@@ -1448,10 +1601,13 @@ export default function App() {
         <TitleDetailModal
           item={detailItem}
           catalogItems={[...catalog, ...upcomingItems]}
+          collections={collections}
           onClose={() => setDetailItem(null)}
           onPlay={handlePlayMedia}
           onToggleWatchlist={handleToggleWatchlist}
           onToggleReminder={handleToggleReminder}
+          onToggleCollectionItem={handleToggleCollectionItem}
+          onOpenCollections={() => openMyListWithTab('collections')}
           onReportIssue={(item) => setSupportModalState({ open: true, preselectedMedia: item })}
           onSelectRelated={(rel) => setDetailItem(rel)}
           onRatingUpdated={handleRatingUpdated}
@@ -1489,9 +1645,59 @@ export default function App() {
         catalogItems={[...catalog, ...upcomingItems]}
         preselectedMedia={supportModalState.preselectedMedia}
         onIssueSubmitted={() => {
+          void loadNotifications();
           if (isPrimaryAdmin) {
             void refreshAdminIssueCounts();
           }
+        }}
+      />
+
+      <NotificationsDrawer
+        open={notificationsOpen}
+        onClose={() => setNotificationsOpen(false)}
+        notifications={notificationsData.notifications}
+        unreadCount={notificationsData.unreadCount}
+        remindersCount={notificationsData.remindersCount}
+        isPrimaryAdmin={isPrimaryAdmin}
+        adminOpenIssuesCount={adminIssueCounts.open}
+        onMarkAllRead={() => void handleMarkNotificationsRead()}
+        onSelectMediaId={(mediaId) => {
+          const found = [...catalog, ...upcomingItems].find((m) => m.id === mediaId);
+          if (found) setDetailItem(found);
+        }}
+        onOpenReminders={() => openMyListWithTab('reminders')}
+        onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
+        onOpenAdminIssues={() => {
+          if (!isPrimaryAdmin) return;
+          setAdminIssuesNonce((n) => n + 1);
+          setSection('admin');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
+
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        catalogItems={catalog}
+        upcomingItems={upcomingItems}
+        collections={collections}
+        isPrimaryAdmin={isPrimaryAdmin}
+        unreadNotifications={notificationsData.unreadCount}
+        remindersCount={notificationsData.remindersCount}
+        onPlayMedia={(item) => handlePlayMedia(item)}
+        onSelectMedia={(item) => setDetailItem(item)}
+        onNavigate={(next) => {
+          if (next === 'security' && activeProfile.isKids) return;
+          if (next === 'admin' && !isPrimaryAdmin) return;
+          if (next === 'admin') setAdminIssuesNonce(0);
+          setSection(next);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        onOpenMyListTab={openMyListWithTab}
+        onOpenSupport={() => setSupportModalState({ open: true, preselectedMedia: null })}
+        onOpenNotifications={() => {
+          void loadNotifications();
+          setNotificationsOpen(true);
         }}
       />
 

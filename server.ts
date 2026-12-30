@@ -66,6 +66,7 @@ import {
   saveStore,
   type AccountRecord,
   type AvatarKey,
+  type CollectionRecord,
   type CustomEpisodeRecord,
   type CustomMediaRecord,
   type IssueCategory,
@@ -2299,6 +2300,343 @@ async function startServer(): Promise<void> {
     }
     saveStore(store);
     res.json({ mediaId: media.id, reminderSet });
+  });
+
+  // Helper to serialize a collection scoped to the active profile's maturity rating
+  function serializeCollectionForProfile(
+    col: CollectionRecord,
+    accountId: string,
+    profile: ProfileRecord,
+    store: StoreSchema
+  ) {
+    const isAdmin = Boolean(profile.isPrimary && !profile.isKids);
+    const released = getAccountCatalog(accountId, store);
+    const upcoming = getAccountUpcoming(accountId, store);
+    const byId = new Map<string, MediaItem>([...released, ...upcoming].map((m) => [m.id, m]));
+    const watchlistIds = new Set(
+      store.watchlist.filter((w) => w.profileId === profile.id).map((w) => w.mediaId)
+    );
+    const favoriteIds = new Set(
+      store.favorites.filter((f) => f.profileId === profile.id).map((f) => f.mediaId)
+    );
+    const reminderIds = new Set(
+      store.reminders.filter((r) => r.profileId === profile.id).map((r) => r.mediaId)
+    );
+    const progressByMedia = new Map(
+      store.progress
+        .filter((p) => p.profileId === profile.id && !p.episodeId)
+        .map((p) => [p.mediaId, p])
+    );
+
+    const items = col.mediaIds
+      .map((id) => byId.get(id))
+      .filter((m): m is MediaItem => Boolean(m && isRatingAllowed(m.maturityRating, profile.maxRating)))
+      .map((item) => {
+        const prog = progressByMedia.get(item.id);
+        const ratingStats = summarizeRatingsForMedia(store, accountId, item.id, profile.id);
+        return {
+          id: item.id,
+          mediaType: item.mediaType,
+          seasonsLabel: item.seasonsLabel ?? null,
+          title: item.title,
+          tagline: item.tagline,
+          synopsis: item.synopsis,
+          explanation: item.explanation ?? '',
+          director: item.director,
+          cast: item.cast,
+          year: item.year,
+          country: item.country,
+          durationLabel: item.durationLabel,
+          durationSeconds: item.durationSeconds,
+          maturityRating: item.maturityRating,
+          genres: item.genres,
+          quality: item.quality,
+          audio: item.audio,
+          audioTracks: resolveAudioTracks(item),
+          subtitleTracks: resolveSubtitleTracks(item),
+          backdropUrl: item.backdropUrl,
+          featured: item.featured,
+          trendingRank: item.trendingRank ?? null,
+          viewCount: item.viewCount ?? 0,
+          popularityScore: item.popularityScore ?? 0,
+          inWatchlist: watchlistIds.has(item.id),
+          isFavorite: favoriteIds.has(item.id),
+          reminderSet: reminderIds.has(item.id),
+          progressSeconds: prog?.positionSeconds ?? 0,
+          lastWatchedAt: prog?.updatedAt ?? 0,
+          isUpcoming: Boolean(item.isUpcoming),
+          releaseDateLabel: item.releaseDateLabel ?? null,
+          releaseStatus: item.releaseStatus ?? null,
+          isCustom: Boolean(item.isCustom),
+          averageRating: ratingStats.averageRating,
+          ratingCount: ratingStats.ratingCount,
+        };
+      });
+
+    return {
+      id: col.id,
+      title: col.title,
+      description: col.description,
+      createdByProfileId: col.createdByProfileId,
+      createdByName: col.createdByName,
+      isShared: col.isShared,
+      pinToHome: col.pinToHome,
+      canEdit: col.createdByProfileId === profile.id || isAdmin,
+      mediaIds: items.map((i) => i.id),
+      items,
+      createdAt: col.createdAt,
+      updatedAt: col.updatedAt,
+    };
+  }
+
+  app.get('/api/collections', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const visible = store.collections
+      .filter(
+        (c) =>
+          c.accountId === account.id &&
+          (c.isShared || c.createdByProfileId === profile!.id)
+      )
+      .sort((a, b) => Number(b.pinToHome) - Number(a.pinToHome) || b.updatedAt - a.updatedAt)
+      .map((c) => serializeCollectionForProfile(c, account.id, profile!, store));
+    res.json({ collections: visible });
+  });
+
+  app.post('/api/collections', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const title = sanitizeDisplayText(req.body?.title, 48);
+    const description = sanitizeDisplayText(req.body?.description ?? '', 180);
+    const isShared = Boolean(req.body?.isShared);
+    const isAdmin = Boolean(profile!.isPrimary && !profile!.isKids);
+    const pinToHome = Boolean(req.body?.pinToHome) && (isShared || isAdmin);
+    if (title.length < 2) {
+      res.status(400).json({ error: 'Collection title must be at least 2 characters.' });
+      return;
+    }
+
+    const store = loadStore();
+    const rawIds = Array.isArray(req.body?.mediaIds) ? req.body.mediaIds : [];
+    const mediaIds: string[] = [];
+    for (const rawId of rawIds) {
+      if (typeof rawId !== 'string') continue;
+      const m = findAnyAccountMediaById(account.id, rawId, store);
+      if (m && isRatingAllowed(m.maturityRating, profile!.maxRating) && !mediaIds.includes(m.id)) {
+        mediaIds.push(m.id);
+      }
+    }
+
+    const now = Date.now();
+    const record: CollectionRecord = {
+      id: crypto.randomUUID(),
+      accountId: account.id,
+      createdByProfileId: profile!.id,
+      createdByName: profile!.name,
+      title,
+      description,
+      isShared,
+      pinToHome,
+      mediaIds: mediaIds.slice(0, 50),
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.collections.unshift(record);
+    saveStore(store);
+    res.status(201).json({ collection: serializeCollectionForProfile(record, account.id, profile!, store) });
+  });
+
+  app.patch('/api/collections/:id', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const col = store.collections.find((c) => c.id === req.params.id && c.accountId === account.id);
+    if (!col) {
+      res.status(404).json({ error: 'Collection not found.' });
+      return;
+    }
+    const isAdmin = Boolean(profile!.isPrimary && !profile!.isKids);
+    if (col.createdByProfileId !== profile!.id && !isAdmin) {
+      res.status(403).json({ error: 'Only the collection creator or primary admin can edit it.' });
+      return;
+    }
+
+    if (typeof req.body?.title === 'string') {
+      const nextTitle = sanitizeDisplayText(req.body.title, 48);
+      if (nextTitle.length < 2) {
+        res.status(400).json({ error: 'Collection title must be at least 2 characters.' });
+        return;
+      }
+      col.title = nextTitle;
+    }
+    if (typeof req.body?.description === 'string') {
+      col.description = sanitizeDisplayText(req.body.description, 180);
+    }
+    if (typeof req.body?.isShared === 'boolean') {
+      col.isShared = req.body.isShared;
+    }
+    if (typeof req.body?.pinToHome === 'boolean') {
+      col.pinToHome = req.body.pinToHome;
+    }
+    if (Array.isArray(req.body?.mediaIds)) {
+      const nextIds: string[] = [];
+      for (const rawId of req.body.mediaIds) {
+        if (typeof rawId !== 'string') continue;
+        const m = findAnyAccountMediaById(account.id, rawId, store);
+        if (m && isRatingAllowed(m.maturityRating, profile!.maxRating) && !nextIds.includes(m.id)) {
+          nextIds.push(m.id);
+        }
+      }
+      col.mediaIds = nextIds.slice(0, 50);
+    }
+    col.updatedAt = Date.now();
+    saveStore(store);
+    res.json({ collection: serializeCollectionForProfile(col, account.id, profile!, store) });
+  });
+
+  app.post('/api/collections/:id/items', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const mediaId = typeof req.body?.mediaId === 'string' ? req.body.mediaId.trim() : '';
+    if (!mediaId) {
+      res.status(400).json({ error: 'mediaId is required.' });
+      return;
+    }
+    const store = loadStore();
+    const col = store.collections.find((c) => c.id === req.params.id && c.accountId === account.id);
+    if (!col) {
+      res.status(404).json({ error: 'Collection not found.' });
+      return;
+    }
+    const isAdmin = Boolean(profile!.isPrimary && !profile!.isKids);
+    if (col.createdByProfileId !== profile!.id && !isAdmin) {
+      res.status(403).json({ error: 'Only the collection creator or primary admin can modify items.' });
+      return;
+    }
+    const media = findAnyAccountMediaById(account.id, mediaId, store);
+    if (!media) {
+      res.status(404).json({ error: 'Title not found.' });
+      return;
+    }
+    if (!isRatingAllowed(media.maturityRating, profile!.maxRating)) {
+      res.status(403).json({ error: 'Title restricted for this profile.' });
+      return;
+    }
+
+    const idx = col.mediaIds.indexOf(media.id);
+    let added = false;
+    if (idx >= 0) {
+      col.mediaIds.splice(idx, 1);
+      added = false;
+    } else if (col.mediaIds.length < 50) {
+      col.mediaIds.push(media.id);
+      added = true;
+    }
+    col.updatedAt = Date.now();
+    saveStore(store);
+    res.json({
+      collection: serializeCollectionForProfile(col, account.id, profile!, store),
+      added,
+    });
+  });
+
+  app.delete('/api/collections/:id', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const idx = store.collections.findIndex((c) => c.id === req.params.id && c.accountId === account.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Collection not found.' });
+      return;
+    }
+    const isAdmin = Boolean(profile!.isPrimary && !profile!.isKids);
+    if (store.collections[idx].createdByProfileId !== profile!.id && !isAdmin) {
+      res.status(403).json({ error: 'Only the collection creator or primary admin can delete it.' });
+      return;
+    }
+    store.collections.splice(idx, 1);
+    saveStore(store);
+    res.json({ ok: true });
+  });
+
+  // Viewer Notification Drawer (active profile's Coming Soon reminders + admin issue replies)
+  app.get('/api/notifications', requireActiveProfile, (req: Request, res: Response) => {
+    const { account, activeProfile: profile } = req.auth!;
+    const store = loadStore();
+    const lastReadAt = store.notificationReads[profile!.id] ?? 0;
+
+    const notifications: {
+      id: string;
+      type: 'issue_reply' | 'reminder';
+      title: string;
+      message: string;
+      mediaId: string | null;
+      issueStatus?: IssueStatus;
+      createdAt: number;
+      unread: boolean;
+    }[] = [];
+
+    // Admin replies & status updates on issues reported by this profile
+    const myIssues = store.userIssues.filter(
+      (i) =>
+        i.accountId === account.id &&
+        i.profileId === profile!.id &&
+        (i.adminReply.trim() !== '' || i.status !== 'open')
+    );
+    for (const issue of myIssues) {
+      const ts = issue.updatedAt || issue.createdAt;
+      const statusLabel =
+        issue.status === 'resolved'
+          ? 'Resolved'
+          : issue.status === 'in_progress'
+            ? 'In Progress'
+            : 'Updated';
+      notifications.push({
+        id: `issue-${issue.id}-${ts}`,
+        type: 'issue_reply',
+        title: `${statusLabel}: ${issue.subject}`,
+        message: issue.adminReply.trim()
+          ? `${issue.resolvedByProfileName || 'Admin'}: "${issue.adminReply.trim()}"`
+          : `Ticket status changed to ${statusLabel}.`,
+        mediaId: issue.mediaId,
+        issueStatus: issue.status,
+        createdAt: ts,
+        unread: ts > lastReadAt,
+      });
+    }
+
+    // Active release reminders for Coming Soon titles
+    const myReminders = store.reminders.filter((r) => r.profileId === profile!.id);
+    for (const rem of myReminders) {
+      const media = findAnyAccountMediaById(account.id, rem.mediaId, store);
+      if (!media || !isRatingAllowed(media.maturityRating, profile!.maxRating)) continue;
+      notifications.push({
+        id: `rem-${rem.mediaId}`,
+        type: 'reminder',
+        title: `Reminder: ${media.title}`,
+        message: media.isUpcoming
+          ? `Premieres ${media.releaseDateLabel || 'Soon'} · ${media.maturityRating}`
+          : 'Now available to watch in KinoVault!',
+        mediaId: media.id,
+        createdAt: rem.createdAt,
+        unread: rem.createdAt > lastReadAt,
+      });
+    }
+
+    notifications.sort((a, b) => b.createdAt - a.createdAt);
+    const unreadCount = notifications.filter((n) => n.unread).length;
+
+    res.json({
+      notifications: notifications.slice(0, 30),
+      unreadCount,
+      remindersCount: myReminders.length,
+      lastReadAt,
+    });
+  });
+
+  app.post('/api/notifications/mark-read', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
+    const profile = req.auth!.activeProfile!;
+    const store = loadStore();
+    const now = Date.now();
+    store.notificationReads[profile.id] = now;
+    saveStore(store);
+    res.json({ ok: true, lastReadAt: now });
   });
 
   app.post('/api/favorites/:mediaId', requireActiveProfile, requireCsrf, (req: Request, res: Response) => {
